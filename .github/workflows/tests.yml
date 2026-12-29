@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04   # Python 3.9 builds exist for 22.04 and 24.04 only
     steps:
       - uses: actions/checkout@v5
 
