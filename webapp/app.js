@@ -1221,7 +1221,7 @@ async function pageBowl(oid, lid, forUid) {
     <div class="sec-title row between" id="bsec-addon"><span>${esc(secs.addon.name)}</span><small id="bc-addon"></small></div><div class="hint bowl-rule">${rule.addon}</div>${grid(regular)}
     ${premium.length ? `<div class="bowl-sub">${tr("مميزة ✨", "Premium ✨")}</div><div class="hint bowl-rule">${rule.premium}</div>${grid(premium)}` : ""}
     <div class="sec-title row between" id="bsec-dressing"><span>${esc(secs.dressing.name)}</span><small id="bc-dressing"></small></div><div class="hint bowl-rule">${rule.dressing}</div>${grid(secs.dressing.items)}
-    <div class="row between bowl-serve"><span class="small">${tr("تقديم الصوص", "Serve the sauce")}</span><div class="seg"><button type="button" data-side="0">${tr("في البول", "In the bowl")}</button><button type="button" data-side="1">${tr("على جنب", "On the side")}</button></div></div>
+    <div class="row between bowl-serve"><span class="small">${tr("تقديم الصوص", "Serve the sauce")}</span><div class="seg"><button type="button" data-side="0">${tr("في الطبق", "In the bowl")}</button><button type="button" data-side="1">${tr("على جنب", "On the side")}</button></div></div>
     ${past.length ? `<div class="sec-title" id="bsec-history">${tr("🕘 بولاتك السابقة", "🕘 Your past bowls")}</div><div class="hint bowl-rule">${tr("من طلباتك هنا، بأسعار المنيو الحين.", "From your orders here, at today's menu prices.")}</div>
       ${past.map((h, i) => `<article class="card bowl-hist"><canvas width="112" height="112" data-th="${i}" aria-hidden="true"></canvas>
         <div class="grow"><div class="row between"><b>${esc(thumbTitle(h.picks))}</b><b class="price">${money(h.pay)}</b></div>
@@ -1233,7 +1233,7 @@ async function pageBowl(oid, lid, forUid) {
   const sc = B.scene({ canvas: $("#bcv"), stage: $("#bstage"), top: $("#btop"), cfg,
     tag: { box: $("#btag"), text: $("#btagt"), side: $("#btags"), remove: $("#btagx") },
     probes: { bg: $("#bpb"), ink: $("#bpi"), shade: $("#bps"), sink: $("#bpk") },
-    text: { hint: tr(`اختر ${baseName} عشان تبدأ`, `Pick a ${baseName.toLowerCase()} to start`), pour: tr("في البول", "In the bowl"), side: tr("على جنب", "On the side") },
+    text: { hint: tr(`اختر ${baseName} عشان تبدأ`, `Pick a ${baseName.toLowerCase()} to start`), pour: tr("في الطبق", "In the bowl"), side: tr("على جنب", "On the side") },
     onRemove: (id) => toggle(id), onSide: () => { s.side = !s.side; touched = true; ui(); sc.set(s); } });
   sc.icons();
   view.querySelectorAll("[data-th]").forEach((c) => sc.thumb(c, past[+c.dataset.th].picks));
@@ -1331,7 +1331,7 @@ async function pageBowl(oid, lid, forUid) {
       ${q.off ? `<div class="row between"><span>${tr(`خصم ${cfg.discount}%`, `${cfg.discount}% off`)}</span><span class="price pos">-${money(q.off)}</span></div>` : ""}
       <div class="row between" style="margin-top:6px"><b>${tr("الإجمالي", "Total")}</b><b class="price">${money(q.pay)}</b></div>
       ${vat ? `<div class="row between small muted"><span>${tr(`ضريبة ${cfg.vat}%`, `VAT ${cfg.vat}%`)}</span><span>${tr(`شاملة · ${money(vat)}`, `Included · ${money(vat)}`)}</span></div>` : ""}
-      <div class="hint">${tr(`سعر البول فيه ${esc(baseName)} واحد وصوص واحد و${free} إضافات عادية.${cfg.vat ? ` كل الأسعار شاملة الضريبة.` : ""}`, `The bowl price includes one ${esc(baseName.toLowerCase())}, one sauce and ${free} regular add-ons.${cfg.vat ? " All prices include VAT." : ""}`)}${s.dressing.length ? (s.side ? tr(" الصوص على جنب.", " Sauce on the side.") : tr(" الصوص فوق البول.", " Sauce drizzled on top.")) : ""}</div>
+      <div class="hint">${tr(`سعر البول فيه ${esc(baseName)} واحد وصوص واحد و${free} إضافات عادية.${cfg.vat ? ` كل الأسعار شاملة الضريبة.` : ""}`, `The bowl price includes one ${esc(baseName.toLowerCase())}, one sauce and ${free} regular add-ons.${cfg.vat ? " All prices include VAT." : ""}`)}${s.dressing.length ? (s.side ? tr(" الصوص على جنب.", " Sauce on the side.") : tr(" الصوص في الطبق.", " Sauce drizzled on top.")) : ""}</div>
       <div class="btns"><button class="btn ghost" id="no">${tr("تمام", "Done")}</button></div>`, (b) => ($("#no", b).onclick = closeSheet));
   }
 
