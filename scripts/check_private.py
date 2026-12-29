@@ -16,7 +16,7 @@ PRIVATE_PATHS = [
     "*hungerstation*", "foodbot/importer_addon.py", "scripts/fill_dish_photos.py",
     ".private/*", "CLAUDE.local.md", "bin/*",
 ]
-ALLOWED = {"menus/example.txt"}
+ALLOWED = {"menus/example.txt", "menus/example-bowl.json"}
 SECRETS = [
     ("a private key", re.compile("-----BEGIN " + r"[A-Z ]*PRIVATE KEY-----")),
     ("a Telegram bot token", re.compile(r"\b\d{8,10}:[A-Za-z0-9_-]{35}\b")),

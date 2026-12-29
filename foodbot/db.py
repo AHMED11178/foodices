@@ -1,5 +1,8 @@
 """SQLite storage. Money is stored as integer halalas (1 SAR = 100)."""
+import os
 import sqlite3
+import sys
+import tempfile
 import time
 
 from . import config
@@ -106,9 +109,18 @@ CREATE TABLE IF NOT EXISTS offer_reports(
 _conn = None
 
 
+def _under_tests():
+    main = getattr(sys.modules.get("__main__"), "__spec__", None)
+    return bool(main and main.name.split(".")[0] in ("unittest", "pytest"))
+
+
 def conn():
     global _conn
     if _conn is None:
+        # tests run on a temporary database; never let them reach the real one
+        if _under_tests() and not os.path.realpath(config.DB_PATH).startswith(os.path.realpath(tempfile.gettempdir())):
+            raise RuntimeError(f"tests must use a temporary database, not {config.DB_PATH}: set DB_PATH before "
+                               "importing foodbot (see tests/test_web.py)")
         _conn = sqlite3.connect(config.DB_PATH)
         _conn.row_factory = sqlite3.Row
         _conn.executescript(SCHEMA)
@@ -147,6 +159,9 @@ MIGRATIONS = [
     ("items", "section_en", "TEXT NOT NULL DEFAULT ''"),
     ("items", "description_en", "TEXT NOT NULL DEFAULT ''"),
     ("variants", "name_en", "TEXT NOT NULL DEFAULT ''"),
+    # build-your-own restaurants (see builder.py): the restaurant's config, and a built dish's picks on its line
+    ("restaurants", "builder", "TEXT NOT NULL DEFAULT ''"),
+    ("lines", "options", "TEXT NOT NULL DEFAULT ''"),
 ]
 # the English columns, which the app (in English) and scripts/import_english.py write
 EN_COLUMNS = {"restaurants": ("name_en", "category_en", "platform_label_en"),
@@ -223,6 +238,11 @@ def add_restaurant(name, uid):
 
 def set_shared(rid, shared):
     _w("UPDATE restaurants SET shared=? WHERE id=?", (int(shared), rid))
+
+
+def set_builder(rid, config_text):
+    """A restaurant's build-your-own config (JSON text, see builder.py), or '' to make it a normal restaurant."""
+    _w("UPDATE restaurants SET builder=? WHERE id=?", (config_text, rid))
 
 
 def set_category(rid, category):
@@ -414,10 +434,21 @@ def last_chat_id():
 
 # ---------- order lines ----------
 
-def add_line(oid, uid, item_name, variant_name, price, qty, note, custom):
+def add_line(oid, uid, item_name, variant_name, price, qty, note, custom, options=""):
     return _w("INSERT INTO lines(order_id, user_id, item_name, variant_name, unit_price, qty, note, custom, "
-              "created_at) VALUES(?,?,?,?,?,?,?,?,?)",
-              (oid, uid, item_name, variant_name, price, qty, note, int(custom), now()))
+              "options, created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+              (oid, uid, item_name, variant_name, price, qty, note, int(custom), options, now()))
+
+
+def set_line_bowl(lid, price, options):
+    _w("UPDATE lines SET unit_price=?, options=? WHERE id=?", (price, options, lid))
+
+
+def user_bowls(uid, rid, limit=200):
+    """uid's built dishes at a restaurant, newest first, from orders that weren't cancelled."""
+    return _q("SELECT l.options, l.created_at FROM lines l JOIN orders o ON o.id=l.order_id "
+              "WHERE l.user_id=? AND o.restaurant_id=? AND l.options!='' AND o.status!='cancelled' "
+              "ORDER BY l.id DESC LIMIT ?", (uid, rid, limit))
 
 
 def get_lines(oid):

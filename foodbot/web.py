@@ -321,12 +321,15 @@ async def get_order(request):
 async def add_line(request):
     d = await body(request)
     oid = int(request.match_info["oid"])
-    if d.get("custom_name") is not None:
+    if d.get("options") is not None:  # a built dish (build-your-own restaurants)
+        await service.add_line(uid_of(request), oid, note=d.get("note", ""), options=d["options"],
+                               partners=_ids(d.get("partners")))
+    elif d.get("custom_name") is not None:
         await service.add_line(uid_of(request), oid, qty=d.get("qty", 1), note=d.get("note", ""),
                                custom_name=d["custom_name"], custom_price=d.get("custom_price"),
                                save=bool(d.get("save")), partners=_ids(d.get("partners")))
     else:
-        await service.add_line(uid_of(request), oid, d["variant_id"], d.get("qty", 1), d.get("note", ""),
+        await service.add_line(uid_of(request), oid, d.get("variant_id"), d.get("qty", 1), d.get("note", ""),
                                partners=_ids(d.get("partners")))
     return ok()
 
@@ -337,6 +340,13 @@ def _ids(v):
     if not isinstance(v, list) or len(v) > 10:
         raise service.Error(tr("اختر شخص من الفريق", "Pick someone from the team"))
     return [int(x) for x in v]
+
+
+@routes.post("/api/lines/{lid}/bowl")
+async def update_bowl(request):
+    d = await body(request)
+    await service.update_bowl(uid_of(request), int(request.match_info["lid"]), d.get("options"))
+    return ok()
 
 
 @routes.post("/api/lines/{lid}/partners")
@@ -413,7 +423,7 @@ async def add_eater(request):
     d = await body(request)
     await service.add_eater(uid_of(request), int(request.match_info["oid"]), d.get("user_id"), d.get("variant_id"),
                             d.get("item_id"), d.get("custom_name"), d.get("custom_price"), d.get("qty", 1),
-                            d.get("share_line"))
+                            d.get("share_line"), d.get("options"))
     return ok()
 
 
@@ -559,6 +569,11 @@ async def import_menu(request):
 async def import_add(request):
     d = await body(request)
     return ok(await importer.add(uid_of(request), request.match_info["vid"], d.get("skip")))
+
+
+@routes.get("/api/restaurants/{rid}/bowls")
+async def past_bowls(request):
+    return ok({"bowls": service.past_bowls(uid_of(request), int(request.match_info["rid"]))})
 
 
 @routes.get("/api/restaurants/{rid}")
@@ -761,6 +776,7 @@ for _path in ("/fix", "/admin", "/admin/", "/api/login/fix"):
 routes.get("/app.js")(_text_file("app.js", "application/javascript"))
 routes.get("/app.css")(_text_file("app.css", "text/css"))
 routes.get("/sw.js")(_text_file("sw.js", "application/javascript"))
+routes.get("/bowl.js")(_text_file("bowl.js", "application/javascript"))  # the bowl builder's drawing, loaded on demand
 
 
 def build():

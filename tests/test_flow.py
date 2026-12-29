@@ -13,7 +13,7 @@ os.environ["GROUP_ANNOUNCE"] = "0"
 
 from telegram import Update  # noqa: E402
 
-from foodbot import db, hub, jobs, menu, money, orders, reports, voting  # noqa: E402
+from foodbot import config, db, hub, jobs, menu, money, orders, push, reports, voting  # noqa: E402
 from foodbot.common import on_text  # noqa: E402
 
 CHAT = -100123
@@ -63,6 +63,16 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.bot = FakeBot()
         hub.bot = self.bot  # app events mirror to this fake group chat
+        saved = push.send, config.GROUP_ID, config.GROUP_FEATURES, config.GROUP_ANNOUNCE
+
+        async def no_push(*a, **k):  # never a real notification from a test
+            pass
+        # set here too: another test module may have loaded the settings before the environment above was set
+        push.send, config.GROUP_ID, config.GROUP_FEATURES, config.GROUP_ANNOUNCE = no_push, None, True, False
+
+        def restore():
+            push.send, config.GROUP_ID, config.GROUP_FEATURES, config.GROUP_ANNOUNCE = saved
+        self.addCleanup(restore)
         self.ctx = SimpleNamespace(bot=self.bot, application=SimpleNamespace(bot_data={}))
         self.uid = itertools.count(1)
 

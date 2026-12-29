@@ -17,7 +17,7 @@ from datetime import datetime
 from html import escape
 from pathlib import Path
 
-from . import config, db, hub, ledger, menu, ocr, offers, orders, receipt, reports, voting
+from . import builder, config, db, hub, ledger, menu, ocr, offers, orders, receipt, reports, voting
 from .common import (app_money, both, fmt_time, lang, loc, mention, money, name, parse_amount, round_up_minute,
                      split_categories, tr)
 
@@ -211,11 +211,29 @@ def line_json(l, partners=(), names=None):
     accepted = [p["user_id"] for p in partners if p["status"] == "accepted"]
     eaters = [l["user_id"]] + accepted
     item, variant = dish(l["item_name"], l["variant_name"], names)
+    bowl = _bowl_json(l)
+    if bowl:
+        item = bowl.pop("name")
     return {"id": l["id"], "user": user_json(l["user_id"]), "item": item, "variant": variant,
             "price": l["unit_price"], "qty": l["qty"], "note": l["note"], "available": bool(l["available"]),
-            "custom": bool(l["custom"]),
+            "custom": bool(l["custom"]), "bowl": bowl,
             "with": [{"user": user_json(p["user_id"]), "status": p["status"]} for p in partners],
             "parts": {str(u): a for u, a in zip(eaters, ledger.split_equal(l["unit_price"] * l["qty"], len(eaters)))}}
+
+
+def _bowl_json(l):
+    """A built dish's line (see builder.py): its name and parts in the request's language, its parts as on the
+    restaurant's menu ("kiosk", for ordering), and its picks (to edit or order it again). None for other lines."""
+    if "options" not in l.keys() or not l["options"]:
+        return None
+    try:
+        snap, en = json.loads(l["options"]), lang() == "en"
+        return {"name": snap["name"][1 if en else 0], "text": builder.describe(snap, en),
+                "kiosk_name": snap["name"][1], "kiosk": builder.describe(snap, True), "picks": snap["picks"], "total": snap["total"],
+                "discount": snap["discount"]}
+    except (ValueError, KeyError, IndexError, TypeError):
+        log.warning("line %s: unreadable bowl", l["id"])
+        return None
 
 
 def lines_json(oid):
@@ -254,8 +272,11 @@ def order_detail(oid, uid):
              lines=lines_json(oid))
     if o["status"] in ("open", "locked"):
         d["offer"] = offers.best_by_restaurant().get(r["id"])
+    cfg = builder.of(r)
+    if cfg:
+        d["builder"] = builder.app_config(cfg)
     if o["status"] == "open" or (o["status"] in ("locked", "closed") and o["creator_id"] == uid):
-        d["menu"] = menu_json(r["id"])  # at the bill: for adding someone who ate with us
+        d["menu"] = [] if cfg else menu_json(r["id"])  # at the bill: for adding someone who ate with us
     if o["status"] == "finalized":
         left = order_unpaid(oid)
         d["shares"] = [{"user": user_json(s["user_id"]), "total": s["total"], "items": s["items"],
@@ -292,12 +313,13 @@ async def create_order(uid, rid, cutoff, close, delivery, service):
 
 
 async def add_line(uid, oid, variant_id=None, qty=1, note="", custom_name=None, custom_price=None, save=False,
-                   partners=()):
+                   partners=(), options=None):
     """`save` also adds a custom item to the restaurant's menu, unless one with that name exists.
-    `partners`: teammates asked to share this dish (each one accepts or declines)."""
+    `partners`: teammates asked to share this dish (each one accepts or declines).
+    `options`: a built dish's picks, at a build-your-own restaurant (the only thing it takes)."""
     o = _order(oid)
     _open(o)
-    lid = _put_line(o, uid, variant_id, qty, note, custom_name, custom_price, save)
+    lid = _put_line(o, uid, variant_id, qty, note, custom_name, custom_price, save, options)
     db.unconfirm_user(oid, uid)
     for p in dict.fromkeys(p for p in partners or () if p != uid):
         await invite_partner(uid, lid, p, quiet=True)
@@ -305,12 +327,22 @@ async def add_line(uid, oid, variant_id=None, qty=1, note="", custom_name=None, 
     return lid
 
 
-def _put_line(o, uid, variant_id=None, qty=1, note="", custom_name=None, custom_price=None, save=False):
-    """A dish from the menu (variant_id) or one typed in (custom_name, custom_price) on uid's part of the order."""
+def _put_line(o, uid, variant_id=None, qty=1, note="", custom_name=None, custom_price=None, save=False,
+              options=None):
+    """A dish from the menu (variant_id) or one typed in (custom_name, custom_price) on uid's part of the order.
+    At a build-your-own restaurant only a built dish (options: its picks), one per line."""
     qty = int(qty)
     if not 1 <= qty <= 50:
         raise Error(tr("❗ الكمية غير صحيحة", "❗ Invalid quantity"))
     note = (note or "").strip()[:200]
+    cfg = builder.of(db.get_restaurant(o["restaurant_id"]))
+    if cfg or options is not None:
+        if not cfg:
+            raise Error(tr("هذا الصنف لم يعد موجوداً", "This dish is no longer available"))
+        if options is None:
+            raise Error(tr(f"❗ هذا المطعم طلبه «{cfg['name'][0]}» بس", f"❗ This restaurant only takes «{cfg['name'][1]}»"))
+        snap = builder.snapshot(cfg, _picks(cfg, options))
+        return db.add_line(o["id"], uid, cfg["name"][0], "", json.loads(snap)["pay"], 1, note, False, snap)
     if custom_name is not None:
         custom_name = custom_name.strip()[:60]
         if not custom_name:
@@ -326,6 +358,47 @@ def _put_line(o, uid, variant_id=None, qty=1, note="", custom_name=None, custom_
             raise Error(tr("هذا الصنف لم يعد موجوداً", "This dish is no longer available"))
         lid = db.add_line(o["id"], uid, it["name"], v["name"], v["price"], qty, note, False)
     return lid
+
+
+def _picks(cfg, options):
+    try:
+        return builder.clean(cfg, options)
+    except builder.Invalid as e:
+        raise Error(str(e))
+
+
+async def update_bowl(uid, lid, options):
+    """Change my built dish while the order is open: new picks, new price."""
+    l, o = _my_open_line(uid, lid)
+    cfg = builder.of(db.get_restaurant(o["restaurant_id"]))
+    if not cfg or not l["options"]:
+        raise Error(tr("هذا الصنف لم يعد موجوداً", "This dish is no longer available"))
+    snap = builder.snapshot(cfg, _picks(cfg, options))
+    db.set_line_bowl(l["id"], json.loads(snap)["pay"], snap)
+    db.unconfirm_user(o["id"], uid)
+    await hub.order_changed(o["id"])
+
+
+def past_bowls(uid, rid):
+    """uid's past built dishes at a restaurant, each once (newest first, up to 20), priced as the menu is now."""
+    r = _restaurant(rid)
+    cfg = builder.of(r)
+    if not cfg:
+        return []
+    seen = {}
+    for row in db.user_bowls(uid, r["id"]):
+        try:
+            picks = builder.clean(cfg, json.loads(row["options"])["picks"])
+        except (ValueError, KeyError, TypeError, builder.Invalid):
+            continue  # a bowl the menu can't make any more
+        k = builder.key_of(picks)
+        if k in seen:
+            seen[k]["n"] += 1
+        elif len(seen) < 20:
+            snap = json.loads(builder.snapshot(cfg, picks))
+            seen[k] = {"picks": picks, "pay": snap["pay"], "total": snap["total"], "at": row["created_at"], "n": 1,
+                       "text": builder.describe(snap, lang() == "en")}
+    return list(seen.values())
 
 
 # ---------- sharing a dish ----------
@@ -447,6 +520,8 @@ async def change_line(uid, lid, qty=None, note=None):
     qty = int(qty)
     if qty <= 0:
         db.delete_line(lid)
+    elif l["options"] and qty > 1:
+        raise Error(tr("❗ كل بول لحاله: أضف بول ثاني", "❗ One bowl per line: add another bowl"))
     else:
         db.set_line_qty(lid, min(qty, 50))
     await hub.order_changed(l["order_id"])
@@ -658,7 +733,7 @@ async def bill_line(uid, lid, price=None, toggle=False, note=None):
 
 
 async def add_eater(uid, oid, eater, variant_id=None, item_id=None, custom_name=None, custom_price=None, qty=1,
-                    share_line=None):
+                    share_line=None, options=None):
     """While the bill is reviewed, the organizer counts in someone who ate with us but wasn't in the order:
     with a dish of their own, or sharing a dish already on the bill (its price is split with them).
     In a headcount order they are simply counted. Delivery and service are then split with them too."""
@@ -686,7 +761,7 @@ async def add_eater(uid, oid, eater, variant_id=None, item_id=None, custom_name=
         what = both(lambda: f"تتقاسم {_line_label(l)} مع {name(l['user_id'])}",
                     lambda: f"Sharing {_line_label(l)} with {name(l['user_id'])}")
     else:
-        l = db.get_line(_put_line(o, eater, variant_id, qty, "", custom_name, custom_price))
+        l = db.get_line(_put_line(o, eater, variant_id, qty, "", custom_name, custom_price, options=options))
         what = both(lambda: _line_label(l), lambda: _line_label(l))
     db.confirm_user(oid, eater)
     if eater != uid:
@@ -743,7 +818,7 @@ def _dish_groups(oid):
     en_size = {(v["item"], v["name"]): v["name_en"] for v in sizes_en if v["name_en"]}
     groups = {}
     for l in db.get_lines(oid):
-        if not l["available"]:
+        if not l["available"] or l["options"]:  # a built dish has no name on the bill to match
             continue
         key = f"{l['item_name']}|{l['variant_name'] or ''}"
         g = groups.setdefault(key, {"key": key, "item": l["item_name"], "variant": l["variant_name"] or "", "qty": 0, "lines": []})
@@ -1293,10 +1368,11 @@ def restaurants():
     deals = offers.best_by_restaurant()
     types = type_names() if lang() == "en" else None
     for r in db.list_restaurants():
-        items = db.list_items(r["id"])
-        prices = [v["price"] for _, vs in items for v in vs if v["price"]]
+        cfg = builder.of(r)
+        items = [] if cfg else db.list_items(r["id"])
+        prices = [cfg["price"]] if cfg else [v["price"] for _, vs in items for v in vs if v["price"]]
         out.append({"id": r["id"], "name": rest_name(r), "shared": bool(r["shared"]),
-                    "types": types_of(r, types), "items": len(items),
+                    "types": types_of(r, types), "items": len(cfg["items"]) if cfg else len(items), "builder": bool(cfg),
                     "from": min(prices) if prices else None, "platform": r["platform"], "platform_name": platform_name(r),
                     "apps": apps(r), "link": r["link"], "offer": deals.get(r["id"])})
     return out
@@ -1325,8 +1401,10 @@ def _restaurant(rid):
 
 def restaurant(rid):
     r = _restaurant(rid)
+    cfg = builder.of(r)
     return {"id": r["id"], "name": rest_name(r), "shared": bool(r["shared"]), "platform": r["platform"],
-            "platform_name": platform_name(r), "platform_label": loc(r, "platform_label"), "apps": apps(r), "link": r["link"], "types": types_of(r), "menu": menu_json(r["id"]),
+            "platform_name": platform_name(r), "platform_label": loc(r, "platform_label"), "apps": apps(r), "link": r["link"], "types": types_of(r),
+            "menu": [] if cfg else menu_json(r["id"]), "builder": builder.app_config(cfg) if cfg else None,
             "offer": offers.best_by_restaurant().get(r["id"])}
 
 

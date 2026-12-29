@@ -293,13 +293,21 @@ function iconize(root = document) {
   });
 }
 
-function toast(msg, bad = false) {
+function toast(msg, bad = false, action = null) {
   const t = $("#toast");
   t.textContent = msg;
-  t.className = bad ? "bad" : "";
+  if (action) {  // e.g. {label: "Undo", fn}
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "toast-act";
+    b.textContent = action.label;
+    b.onclick = (e) => { e.stopPropagation(); t.hidden = true; action.fn(); };
+    t.append(b);
+  }
+  t.className = bad ? "bad" : action ? "has-act" : "";
   t.hidden = false;
   clearTimeout(toast.t);
-  toast.t = setTimeout(() => (t.hidden = true), 2600);
+  toast.t = setTimeout(() => (t.hidden = true), action ? 5000 : 2600);
 }
 
 class ApiError extends Error {}
@@ -570,6 +578,7 @@ const ROUTES = [
   [/^\/menu$/, pageMenu, "home"],
   [/^\/menu\/(\d+)$/, pageRestaurant, "home"],
   [/^\/import\/(\d+)$/, pageImport, "home"],
+  [/^\/bowl\/(\d+)(?:\/(\d+))?(?:\/for\/(\d+))?$/, pageBowl, "home"],
   [/^\/(?:orders|history)$/, pageOrders, "orders"],
   [/^\/offers(?:\/(\d+))?$/, pageOffers, "offers"],
   [/^\/month(?:\/(\d+)\/(\d+))?$/, pageMonth, "more"],
@@ -665,7 +674,8 @@ function flyCover(store) {
 
 /** Render the current page. `soft` re-renders in place (keeps scroll), used by actions and polling. */
 // typed or filled-in text the person has not saved yet; a background refresh must not wipe it
-const unsaved = () => [...view.querySelectorAll("input, textarea")].some((el) => el.type !== "file" && el.type !== "checkbox" && el.value !== el.defaultValue);
+const unsaved = () => !!view.querySelector(".bowl-page")
+  || [...view.querySelectorAll("input, textarea")].some((el) => el.type !== "file" && el.type !== "checkbox" && el.value !== el.defaultValue);
 
 /** Slide the glass drop under the open tab, stretching a little on the way like a drop of water. */
 function movePill(still = false) {
@@ -1065,7 +1075,7 @@ async function pageStore(rid) {
   view.innerHTML = `${storeHero(r.name, emo, heart("r", r.id, "icon-btn"), r.id)}
     <div class="store-card ${logoOf(r.id) ? "has-logo" : ""}">${storeLogo(r.name, r.id)}<div class="row between"><h2 class="ellipsis">${esc(r.name)}</h2>${platBadge(r, "lg")}</div>
       <div class="muted small">${r.types.length ? r.types.map(esc).join(" · ") : tr("متنوع", "Various")}</div>
-      <div class="stats"><div><b>${r.menu.length}</b><small>${tr("صنف", r.menu.length === 1 ? "item" : "items")}</small></div>
+      <div class="stats"><div><b>${r.builder ? r.builder.sections.reduce((n, sec) => n + sec.items.length, 0) : r.menu.length}</b><small>${r.builder ? tr("مكوّن", "ingredients") : tr("صنف", r.menu.length === 1 ? "item" : "items")}</small></div>
         <div><b>${info.from ? money(info.from) : "—"}</b><small>${tr("يبدأ من", "From")}</small></div>
         <div><b>${r.shared ? tr("مشتركة", "Split") : tr("كل واحد طلبه", "Pay your own")}</b><small>${tr("الفاتورة", "Bill")}</small></div></div>
       ${open ? `<a class="btn block" href="#/order/${open.id}" style="margin-top:14px">${tr(`🛒 أضف طلبك · باقي ${countdown(open.add_cutoff)}`, `🛒 Add your order · ${countdown(open.add_cutoff)} left`)}</a>`
@@ -1073,9 +1083,13 @@ async function pageStore(rid) {
       ${r.link ? `<a class="btn ghost block" href="${esc(r.link)}" target="_blank" rel="noopener" style="margin-top:8px">${tr("📱 افتح المطعم في", "📱 Open in")} ${esc(mainApp(r) || tr("التطبيق", "the app"))}</a>` : ""}
     </div>
     ${offerBanner(r.offer)}
-    <div class="section">${tr("المنيو", "Menu")} <a class="small" href="#/menu/${r.id}">${tr("✏️ تعديل المنيو", "✏️ Edit menu")}</a></div>
+    ${r.builder ? `<div class="section">${tr("المنيو", "Menu")}</div>
+      <a class="card tap bowl-cta" href="${open ? `#/bowl/${open.id}` : `#/new/${r.id}`}"><span class="bowl-cta-ic">🥗</span><span class="grow"><b>${esc(r.builder.name)}</b>
+        <div class="small muted">${r.builder.sections.map((sec) => esc(sec.name)).join(" · ")}</div>
+        <div class="small muted">${tr(`يبدأ من ${money(r.builder.price)}${r.builder.discount ? ` · خصم ${r.builder.discount}%` : ""}`, `From ${money(r.builder.price)}${r.builder.discount ? ` · ${r.builder.discount}% off` : ""}`)}</div></span>
+        <span class="btn sm">${open ? tr("ابنِ بولك", "Build yours") : tr("افتح طلب", "Start an order")}</span></a>` : `<div class="section">${tr("المنيو", "Menu")} <a class="small" href="#/menu/${r.id}">${tr("✏️ تعديل المنيو", "✏️ Edit menu")}</a></div>
     ${r.menu.length ? menuSections(r.menu, (it) => dish(it, emo, 0))
-      : `<div class="card empty"><span class="emoji">📋</span>${tr("المنيو فاضي", "The menu is empty")}<div class="btns"><a class="btn soft" href="#/menu/${r.id}">${tr("أضف الأصناف", "Add items")}</a></div></div>`}`;
+      : `<div class="card empty"><span class="emoji">📋</span>${tr("المنيو فاضي", "The menu is empty")}<div class="btns"><a class="btn soft" href="#/menu/${r.id}">${tr("أضف الأصناف", "Add items")}</a></div></div>`}`}`;
   wireSections();
   view.querySelectorAll(".dish[data-item]").forEach((b) => (b.onclick = () =>
     itemPreview(r.menu.find((it) => it.id === +b.dataset.item), emo, open, r.id)));
@@ -1097,6 +1111,253 @@ function itemPreview(it, emo, open, rid) {
     <a class="btn block" style="margin-top:14px" href="${open ? `#/order/${open.id}` : `#/new/${rid}`}">${open ? tr("🛒 أضفه في الطلب المفتوح", "🛒 Add it to the open order") : tr("🍽 افتح طلب جماعي", "🍽 Start a group order")}</a>`, (b) => {
     b.querySelector("a.btn").addEventListener("click", closeSheet);
   });
+}
+
+// ---------- build-your-own bowl (restaurants with a builder, see foodbot/builder.py) ----------
+
+let bowlLib = null;
+/** webapp/bowl.js, the bowl's drawing, loaded the first time a bowl page opens. */
+function loadBowl() {
+  return bowlLib || (bowlLib = new Promise((ok, bad) => {
+    const s = document.createElement("script");
+    s.src = "/bowl.js?v=1";
+    s.onload = () => ok(window.Bowl);
+    s.onerror = () => { bowlLib = null; s.remove(); bad(new Error(tr("ما قدرت أفتح صانع البول، جرّب مرة ثانية", "Couldn't open the bowl builder, try again"))); };
+    document.head.appendChild(s);
+  }));
+}
+
+const BOWL_KEYS = ["base", "protein", "addon", "dressing"];
+const emptyBowl = () => ({ base: [], protein: [], addon: [], dressing: [], side: false });
+/** A bowl line's parts, under its name. */
+const bowlParts = (l) => (l.bowl ? `<div class="bowl-parts">${l.bowl.text.map(esc).join("<br>")}</div>` : "");
+
+// highlight the bowl page's section chip of the part on screen (below the bowl and the chips, which stay on top)
+window.addEventListener("scroll", () => {
+  const rail = $("#bsecs");
+  if (!rail) return;
+  const line = rail.getBoundingClientRect().bottom + 24;
+  let at = 0;
+  const chips = [...rail.querySelectorAll("[data-bsec]")];
+  chips.forEach((b, i) => { const t = $(`#bsec-${b.dataset.bsec}`); if (t && t.getBoundingClientRect().top < line) at = i; });
+  chips.forEach((b, i) => {
+    if (b.classList.toggle("on", i === at) && rail.dataset.at !== String(at)) {
+      rail.dataset.at = at;
+      b.scrollIntoView({ inline: "center", block: "nearest", behavior: "smooth" });
+    }
+  });
+}, { passive: true });
+
+/** Build a bowl, with the bowl filling up as you pick. #/bowl/<order>: a new one; #/bowl/<order>/<line>: edit mine;
+    #/bowl/<order>/for/<user>: the organizer, for someone who ate with us (while the bill is reviewed). */
+async function pageBowl(oid, lid, forUid) {
+  const [B, o] = await Promise.all([loadBowl(), api(`/orders/${oid}`)]);
+  const cfg = o.builder;
+  if (!cfg) return location.replace(`#/order/${oid}`);
+  const line = lid ? o.lines.find((l) => l.id === +lid && l.bowl && l.user.id === S.me.id) : null;
+  const team = forUid ? (S.data.team || (S.data.team = await api("/team").catch(() => []))) : [];
+  const forWho = forUid ? team.find((p) => p.id === +forUid) : null;
+  const mode = line ? "edit" : forWho ? "for" : "new";
+  if (mode === "for" ? !(o.is_creator && ["locked", "closed"].includes(o.status)) : o.status !== "open") {
+    toast(tr("ما تقدر تعدّل هذا الطلب الحين", "This order can't be changed now"), true);
+    return location.replace(`#/order/${oid}`);
+  }
+  const items = {}, secs = {};
+  cfg.sections.forEach((sec) => { secs[sec.key] = sec; sec.items.forEach((it) => (items[it.id] = { ...it, sec: sec.key })); });
+  const clean = (p) => {
+    const out = emptyBowl();
+    for (const k of BOWL_KEYS) out[k] = [...new Set((p && p[k]) || [])].filter((id) => items[id]?.sec === k).slice(0, secs[k].max || 99);
+    out.side = !!(p && p.side) && out.dressing.length > 0;
+    return out;
+  };
+  const draftKey = `bowl-draft-${o.restaurant_id}`;
+  let draft = null;
+  try { draft = JSON.parse(localStorage.getItem(draftKey) || "null"); } catch {}
+  // where the picks start: the bowl being edited, else my last unfinished one here, else the restaurant's sample
+  let s, touched = true;
+  if (line) s = clean(line.bowl.picks);
+  else if (mode === "for") s = emptyBowl();
+  else if (draft) s = clean(draft);
+  else { s = clean(cfg.sample || {}); touched = false; }
+  const past = mode === "for" ? [] : (await api(`/restaurants/${o.restaurant_id}/bowls`).catch(() => ({ bowls: [] }))).bowls;
+
+  const free = cfg.free_addons, baseName = secs.base.name;
+  const one = (sec) => { const ps = [...new Set(sec.items.filter((i) => !i.premium).map((i) => i.price))]; return ps.length === 1 ? ps[0] : null; };
+  const adds = (sec) => (one(sec) !== null ? tr(`بـ +${money(one(sec))}`, `adds ${money(one(sec))}`) : tr("بسعره", "costs its price"));
+  const rule = {
+    base: tr(`${secs.base.max > 1 ? `اختر واحد أو ${secs.base.max === 2 ? "اثنين" : secs.base.max}` : "اختر واحد"}. واحد مشمول في سعر البول${secs.base.max > 1 ? `، والثاني ${adds(secs.base)}` : ""}.`,
+      `Pick ${secs.base.max > 1 ? `1 or ${secs.base.max}` : "1"}. One is included in the bowl price${secs.base.max > 1 ? `, a second one ${adds(secs.base)}` : ""}.`),
+    protein: tr(`اختياري${secs.protein.max ? `، لحد ${secs.protein.max}` : ""}. كل واحد بسعره.`, `Optional${secs.protein.max ? `. Pick up to ${secs.protein.max}` : ""}, each at its price.`),
+    addon: tr(`أي ${free} إضافات عادية مشمولة، وبعدها كل وحدة بسعرها.`, `Any ${free} regular add-ons are included. After that, each one costs its price.`),
+    premium: tr(`دايماً بسعرها، وما تدخل في الـ ${free} المشمولة.`, `Always charged, never part of the ${free} included add-ons.`),
+    dressing: tr(`اختياري${secs.dressing.max ? `، لحد ${secs.dressing.max}` : ""}. صوص واحد مشمول، والثاني ${adds(secs.dressing)}.`,
+      `Optional${secs.dressing.max ? `. Pick up to ${secs.dressing.max}` : ""}. One sauce is included, a second one ${adds(secs.dressing)}.`),
+  };
+  const opt = (it) => `<button type="button" class="bowl-opt" data-id="${esc(it.id)}" aria-pressed="false"><canvas width="72" height="72" id="bi-${esc(it.id)}" aria-hidden="true"></canvas>
+    <span class="tx"><span class="nm">${esc(it.name)}</span><span class="pr" id="bp-${esc(it.id)}"></span></span></button>`;
+  const grid = (list) => `<div class="bowl-grid">${list.map(opt).join("")}</div>`;
+  const regular = secs.addon.items.filter((i) => !i.premium), premium = secs.addon.items.filter((i) => i.premium);
+  const title = mode === "edit" ? tr("✏️ عدّل البول", "✏️ Edit your bowl") : mode === "for" ? tr(`🥗 بول ${forWho.name}`, `🥗 ${forWho.name}'s bowl`) : cfg.name;
+  setTitle(title, true, true);  // no app header: the bowl stays on top, with its own back button
+  const plus = (h) => (h ? `+${money(h)}` : tr("مشمول", "Included"));
+  const thumbTitle = (p) => p.base.map((id) => items[id].name).join(tr(" و", " and ")) + (p.protein.length ? tr(" مع ", " with ") + p.protein.map((id) => items[id].name).join(tr(" و", " and ")) : "");
+  const when = (ts) => { const d = Math.floor((now() - ts) / 86400); return d < 1 ? tr("اليوم", "Today") : d < 2 ? tr("أمس", "Yesterday") : day(ts); };
+
+  view.innerHTML = `<div class="bowl-page">
+    <section class="bowl-stage" id="bstage" aria-label="${tr("البول", "Your bowl")}">
+      <div class="bowl-top" id="btop">
+        <button type="button" class="icon-btn" data-back aria-label="${tr("رجوع", "Back")}">${I.back}</button>
+        <div class="grow"><b>${esc(title)}</b><div class="small muted" id="bsub"></div></div>
+        <button type="button" class="btn sm ghost" id="bbrk">🧾 ${tr("الحساب", "Breakdown")}</button>
+        <button type="button" class="btn sm ghost" id="bclr" aria-label="${tr("امسح البول", "Clear the bowl")}">${tr("مسح", "Clear")}</button>
+      </div>
+      <canvas id="bcv" role="img"></canvas>
+      <div class="bowl-tag" id="btag" hidden><span id="btagt"></span><button type="button" id="btags" hidden></button><button type="button" id="btagx">${tr("شيل", "Remove")}</button></div>
+      <i class="probe" id="bpb" style="color:var(--card)"></i><i class="probe" id="bpi" style="color:var(--text)"></i><i class="probe" id="bps" style="color:var(--bowl-shade)"></i><i class="probe" id="bpk" style="color:var(--text)"></i>
+    </section>
+    <nav class="sec-rail bowl-rail" id="bsecs">${BOWL_KEYS.map((k) => `<button class="chip" data-bsec="${k}">${esc(secs[k].name)} <small id="bt-${k}"></small></button>`).join("")}${past.length ? `<button class="chip" data-bsec="history">🕘 ${tr("السابقة", "Past")} <small>${past.length}</small></button>` : ""}</nav>
+    <div class="sec-title row between" id="bsec-base"><span>${esc(secs.base.name)}</span><small id="bc-base"></small></div><div class="hint bowl-rule">${rule.base}</div>${grid(secs.base.items)}
+    <div class="sec-title row between" id="bsec-protein"><span>${esc(secs.protein.name)}</span><small id="bc-protein"></small></div><div class="hint bowl-rule">${rule.protein}</div>${grid(secs.protein.items)}
+    <div class="sec-title row between" id="bsec-addon"><span>${esc(secs.addon.name)}</span><small id="bc-addon"></small></div><div class="hint bowl-rule">${rule.addon}</div>${grid(regular)}
+    ${premium.length ? `<div class="bowl-sub">${tr("مميزة ✨", "Premium ✨")}</div><div class="hint bowl-rule">${rule.premium}</div>${grid(premium)}` : ""}
+    <div class="sec-title row between" id="bsec-dressing"><span>${esc(secs.dressing.name)}</span><small id="bc-dressing"></small></div><div class="hint bowl-rule">${rule.dressing}</div>${grid(secs.dressing.items)}
+    <div class="row between bowl-serve"><span class="small">${tr("تقديم الصوص", "Serve the sauce")}</span><div class="seg"><button type="button" data-side="0">${tr("في البول", "In the bowl")}</button><button type="button" data-side="1">${tr("على جنب", "On the side")}</button></div></div>
+    ${past.length ? `<div class="sec-title" id="bsec-history">${tr("🕘 بولاتك السابقة", "🕘 Your past bowls")}</div><div class="hint bowl-rule">${tr("من طلباتك هنا، بأسعار المنيو الحين.", "From your orders here, at today's menu prices.")}</div>
+      ${past.map((h, i) => `<article class="card bowl-hist"><canvas width="112" height="112" data-th="${i}" aria-hidden="true"></canvas>
+        <div class="grow"><div class="row between"><b>${esc(thumbTitle(h.picks))}</b><b class="price">${money(h.pay)}</b></div>
+          <div class="small muted">${h.text.slice(1).map(esc).join(" · ")}</div>
+          <div class="small muted">${when(h.at)}${h.n > 1 ? tr(` · طلبته ${h.n} مرات`, ` · ordered ${h.n} times`) : ""}</div>
+          <div class="btns" style="margin-top:8px">${mode === "new" ? `<button class="btn sm" data-again="${i}">🔁 ${tr("اطلبه مرة ثانية", "Order it again")}</button>` : ""}<button class="btn sm ghost" data-load="${i}">✏️ ${mode === "new" ? tr("عدّل عليه", "Edit it") : tr("استخدمه", "Use it")}</button></div></div></article>`).join("")}` : ""}
+  </div>`;
+
+  const sc = B.scene({ canvas: $("#bcv"), stage: $("#bstage"), top: $("#btop"), cfg,
+    tag: { box: $("#btag"), text: $("#btagt"), side: $("#btags"), remove: $("#btagx") },
+    probes: { bg: $("#bpb"), ink: $("#bpi"), shade: $("#bps"), sink: $("#bpk") },
+    text: { hint: tr(`اختر ${baseName} عشان تبدأ`, `Pick a ${baseName.toLowerCase()} to start`), pour: tr("في البول", "In the bowl"), side: tr("على جنب", "On the side") },
+    onRemove: (id) => toggle(id), onSide: () => { s.side = !s.side; touched = true; ui(); sc.set(s); } });
+  sc.icons();
+  view.querySelectorAll("[data-th]").forEach((c) => sc.thumb(c, past[+c.dataset.th].picks));
+
+  const submitLabel = mode === "edit" ? tr("💾 احفظ التعديل", "💾 Save changes") : mode === "for" ? tr(`➕ أضفه لـ ${firstName(forWho)}`, `➕ Add for ${firstName(forWho)}`) : tr("🛒 أضف للطلب", "🛒 Add to order");
+  function ui() {
+    const q = B.quote(cfg, s);
+    for (const id in items) {
+      const it = items[id], a = s[it.sec], on = a.includes(id), sec = secs[it.sec], full = !!sec.max && a.length >= sec.max;
+      let lab;
+      if (it.sec === "addon" && it.premium) lab = `+${money(it.price)}`;
+      else if (it.sec === "addon") lab = on ? plus(q.costs[id]) : plus(B.quote(cfg, { ...s, addon: [...s.addon, id] }).total - q.total);
+      else if (on) lab = plus(q.costs[id]);
+      else lab = full ? "" : plus(a.length < sec.included ? 0 : it.price);
+      const pr = $(`#bp-${CSS.escape(id)}`), b = view.querySelector(`.bowl-opt[data-id="${CSS.escape(id)}"]`);
+      pr.textContent = lab;
+      pr.className = "pr " + (lab === tr("مشمول", "Included") ? "free" : lab ? "paid" : "");
+      b.setAttribute("aria-pressed", on);
+      b.classList.toggle("full", !on && full);
+    }
+    for (const k of ["base", "protein", "dressing"]) $(`#bc-${k}`).textContent = secs[k].max ? tr(`${s[k].length} من ${secs[k].max}`, `${s[k].length} of ${secs[k].max}`) : String(s[k].length || "");
+    $("#bc-addon").innerHTML = `<span class="bowl-meter" aria-hidden="true">${Array.from({ length: free }, (_, i) => `<i class="${i < q.used ? "on" : ""}"></i>`).join("")}</span> ${tr(`${q.used} من ${free} مشمولة${q.extra ? `، ${q.extra} زيادة` : ""}`, `${q.used} of ${free} included${q.extra ? `, ${q.extra} extra` : ""}`)}`;
+    for (const k of BOWL_KEYS) $(`#bt-${k}`).textContent = s[k].length || "";
+    view.querySelectorAll("[data-side]").forEach((b) => b.classList.toggle("on", (b.dataset.side === "1") === s.side));
+    const addons = free === 1 ? "إضافة وحدة" : free === 2 ? "إضافتين" : `${free} إضافات`;
+    $("#bsub").innerHTML = touched ? tr(`${money(cfg.price)} ويشمل ${esc(baseName)} وصوص و${addons}`, `${money(cfg.price)} includes ${esc(baseName.toLowerCase())}, a sauce and ${free} add-ons`)
+      : tr(`بول مقترح. غيّر أي شي، أو <button type="button" class="linkish" id="bempty">ابدأ من الصفر</button>`, `A sample bowl. Change anything, or <button type="button" class="linkish" id="bempty">start empty</button>`);
+    const e = $("#bempty");
+    if (e) e.onclick = clearBowl;
+    const names = [...s.base, ...s.protein, ...s.addon].map((id) => items[id].name);
+    $("#bcv").setAttribute("aria-label", names.length ? names.join(tr("، ", ", ")) : tr("بول فاضي", "An empty bowl"));
+    showCart(`<span class="grow">${submitLabel}</span>${cfg.discount ? `<span class="bowl-off">${tr(`خصم ${cfg.discount}%`, `-${cfg.discount}%`)}</span>` : ""}<span class="price">${money(q.pay)}${q.off ? ` <s>${money(q.total)}</s>` : ""}</span>`, submit);
+    $("#cartbar").classList.toggle("todo", !s.base.length);
+    if (mode === "new") try { localStorage.setItem(draftKey, JSON.stringify(s)); } catch {}
+  }
+  function toggle(id, btn) {
+    const it = items[id], a = s[it.sec], i = a.indexOf(id), sec = secs[it.sec];
+    if (i >= 0) a.splice(i, 1);
+    else if (sec.max && a.length >= sec.max) {
+      toast(tr(`تقدر تختار ${sec.max} بس من ${sec.name}. شيل واحد أول.`, `You can pick up to ${sec.max} from ${sec.name}. Remove one first.`), true);
+      if (btn) { btn.classList.remove("shake"); void btn.offsetWidth; btn.classList.add("shake"); }
+      return;
+    } else { a.push(id); haptic(8); }
+    if (!s.dressing.length) s.side = false;
+    touched = true;
+    ui();
+    sc.set(s);
+  }
+  function clearBowl() {
+    const snap = JSON.parse(JSON.stringify(s));
+    if (!BOWL_KEYS.some((k) => snap[k].length)) return;
+    s = emptyBowl();
+    touched = true;
+    ui();
+    sc.set(s);
+    toast(tr("مسحنا البول", "Bowl cleared"), false, { label: tr("تراجع", "Undo"), fn: () => { s = snap; ui(); sc.set(s, 140); } });
+  }
+  function load(p, msg) {
+    const prev = JSON.parse(JSON.stringify(s));
+    s = clean(p);
+    touched = true;
+    ui();
+    sc.set(s, 120);
+    window.scrollTo({ top: 0, behavior: reduced() ? "auto" : "smooth" });
+    toast(msg, false, { label: tr("تراجع", "Undo"), fn: () => { s = prev; ui(); sc.set(s, 120); } });
+  }
+  async function submit() {
+    if (!s.base.length) {
+      toast(tr(`اختر ${baseName} أولاً`, `Pick a ${baseName.toLowerCase()} first`), true);
+      scrollToSec("base");
+      return;
+    }
+    $("#cartbar").disabled = true;
+    try {
+      if (mode === "edit") await api(`/lines/${line.id}/bowl`, { options: s });
+      else if (mode === "for") await api(`/orders/${o.id}/eaters`, { user_id: forWho.id, options: s });
+      else { await api(`/orders/${o.id}/lines`, { options: s }); try { localStorage.removeItem(draftKey); } catch {} }
+      sfx(mode === "edit" ? "soft" : "chime");
+      toast(mode === "edit" ? tr("✅ عدّلنا البول", "✅ Bowl updated") : mode === "for" ? tr(`✅ ${firstName(forWho)} انحسب معانا`, `✅ ${firstName(forWho)} is counted in`) : tr("✅ أضفنا البول لطلبك", "✅ Your bowl is in the order"));
+      location.replace(`#/order/${o.id}`);
+    } catch (e) {
+      toast(e.message, true);
+    } finally {
+      $("#cartbar").disabled = false;
+    }
+  }
+  function breakdown() {
+    const q = B.quote(cfg, s), label = { base: secs.base.name, protein: secs.protein.name, addon: secs.addon.name, dressing: secs.dressing.name };
+    const rows = BOWL_KEYS.flatMap((k) => s[k].map((id) => `<div class="line list-item"><span class="muted small" style="min-width:64px">${esc(items[id].premium ? tr("مميزة", "Premium") : label[k])}</span><span class="grow">${esc(items[id].name)}</span><b class="price small">${plus(q.costs[id])}</b></div>`)).join("");
+    const vat = cfg.vat ? q.pay - Math.round(q.pay / (1 + cfg.vat / 100)) : 0;
+    openSheet(`<p class="title">🧾 ${tr("حساب البول", "Your bowl")}</p>
+      <div class="list"><div class="line list-item"><span class="grow"><b>${esc(cfg.name)}</b></span><b class="price small">${money(cfg.price)}</b></div>${rows}</div>
+      <div class="divider"></div>
+      <div class="row between"><span>${tr("المجموع", "Subtotal")}</span><span class="price">${money(q.total)}</span></div>
+      ${q.off ? `<div class="row between"><span>${tr(`خصم ${cfg.discount}%`, `${cfg.discount}% off`)}</span><span class="price pos">-${money(q.off)}</span></div>` : ""}
+      <div class="row between" style="margin-top:6px"><b>${tr("الإجمالي", "Total")}</b><b class="price">${money(q.pay)}</b></div>
+      ${vat ? `<div class="row between small muted"><span>${tr(`ضريبة ${cfg.vat}%`, `VAT ${cfg.vat}%`)}</span><span>${tr(`شاملة · ${money(vat)}`, `Included · ${money(vat)}`)}</span></div>` : ""}
+      <div class="hint">${tr(`سعر البول فيه ${esc(baseName)} واحد وصوص واحد و${free} إضافات عادية.${cfg.vat ? ` كل الأسعار شاملة الضريبة.` : ""}`, `The bowl price includes one ${esc(baseName.toLowerCase())}, one sauce and ${free} regular add-ons.${cfg.vat ? " All prices include VAT." : ""}`)}${s.dressing.length ? (s.side ? tr(" الصوص على جنب.", " Sauce on the side.") : tr(" الصوص فوق البول.", " Sauce drizzled on top.")) : ""}</div>
+      <div class="btns"><button class="btn ghost" id="no">${tr("تمام", "Done")}</button></div>`, (b) => ($("#no", b).onclick = closeSheet));
+  }
+
+  view.querySelectorAll(".bowl-opt").forEach((b) => (b.onclick = () => toggle(b.dataset.id, b)));
+  view.querySelectorAll("[data-side]").forEach((b) => (b.onclick = () => { s.side = b.dataset.side === "1" && s.dressing.length > 0; touched = true; ui(); sc.set(s); haptic(6); }));
+  const scrollToSec = (key) => {
+    const rail = $("#bsecs"), t = $(`#bsec-${key}`);
+    const stuck = (parseFloat(getComputedStyle(rail).top) || 0) + rail.offsetHeight;  // where the chips end once stuck
+    window.scrollTo({ top: t.getBoundingClientRect().top + scrollY - stuck - 6, behavior: reduced() ? "auto" : "smooth" });
+  };
+  view.querySelectorAll("[data-bsec]").forEach((b) => (b.onclick = () => scrollToSec(b.dataset.bsec)));
+  view.querySelectorAll("[data-load]").forEach((b) => (b.onclick = () => load(past[+b.dataset.load].picks, tr("حمّلنا البول", "Bowl loaded"))));
+  view.querySelectorAll("[data-again]").forEach((b) => (b.onclick = async () => {
+    try {
+      await api(`/orders/${o.id}/lines`, { options: past[+b.dataset.again].picks });
+      sfx("chime");
+      toast(tr("✅ أضفنا البول لطلبك", "✅ Your bowl is in the order"));
+      location.replace(`#/order/${o.id}`);
+    } catch (e) {
+      toast(e.message, true);
+    }
+  }));
+  $("#bclr").onclick = clearBowl;
+  $("#bbrk").onclick = breakdown;
+  ui();
+  sc.set(s, reduced() ? 0 : 230);
 }
 
 // ---------- order ----------
@@ -1158,7 +1419,7 @@ async function pageOrder(id) {
       const sub = [...p.own, ...p.shared].filter((l) => l.available).reduce((n, l) => n + partOf(l, uid), 0);
       const ok = o.status !== "open" || (o.confirmed || []).includes(uid);
       team += `<div class="list-item"><a class="person" href="#/u/${uid}" style="color:inherit">${ava(p.user)}<span class="grow">${esc(p.user.name)}${o.status === "open" ? (ok ? ` <span class="pill ok-pill">${tr("✅ أكّد", "✅ Confirmed")}</span>` : ` <span class="pill gray">${tr("⏳ ما أكّد", "⏳ Not confirmed")}</span>`) : ""}</span><span class="price small muted">${money(sub)}</span></a>
-        ${p.own.map((l) => `<div class="line ${l.available ? "" : "strike"}" style="padding-inline-start:38px"><span class="grow small">${l.qty}× ${esc(itemLabel(l))}${l.note ? `<div class="note">📝 ${esc(l.note)}</div>` : ""}${shareNote(l)}</span><span class="price small">${money(l.price * l.qty)}</span>${o.is_creator && ["open", "locked", "closed"].includes(o.status) ? `<button class="btn sm ghost" data-edit-l="${l.id}" aria-label="${tr("تعديل", "Edit")}">✏️</button>` : ""}</div>`).join("")}
+        ${p.own.map((l) => `<div class="line ${l.available ? "" : "strike"}" style="padding-inline-start:38px"><span class="grow small">${l.qty}× ${esc(itemLabel(l))}${bowlParts(l)}${l.note ? `<div class="note">📝 ${esc(l.note)}</div>` : ""}${shareNote(l)}</span><span class="price small">${money(l.price * l.qty)}</span>${o.is_creator && ["open", "locked", "closed"].includes(o.status) ? `<button class="btn sm ghost" data-edit-l="${l.id}" aria-label="${tr("تعديل", "Edit")}">✏️</button>` : ""}</div>`).join("")}
         ${p.shared.map((l) => `<div class="line shared-row ${l.available ? "" : "strike"}" style="padding-inline-start:38px"><span class="grow small">🤝 ${tr("يتقاسم", "Sharing")} ${l.qty}× ${esc(itemLabel(l))} <span class="muted">${tr("مع", "with")} ${esc(firstName(l.user))}</span></span><span class="price small muted">${money(partOf(l, uid))}</span></div>`).join("")}</div>`;
     }
     const total = o.lines.filter((l) => l.available).reduce((n, l) => n + l.price * l.qty, 0);
@@ -1190,7 +1451,7 @@ async function pageOrder(id) {
   if (o.is_creator && ["locked", "closed"].includes(o.status)) html += billEditor(o);
   if (!open) html += team;
   if (open && o.shared) html += sharedMine(o, mine, emo);
-  else if (open) html += menuPicker(o, mine, emo);
+  else if (open) html += o.builder ? bowlPicker(o, mine) : menuPicker(o, mine, emo);
   view.innerHTML = html;
 
   const withMe = o.lines.filter(sharesWithMe);
@@ -1300,8 +1561,9 @@ function extendSheet(o) {
 function summaryGroups(o) {
   const by = new Map();
   for (const l of o.lines.filter((x) => x.available)) {
-    const key = itemLabel(l);
-    const g = by.get(key) || by.set(key, { label: key, qty: 0, notes: [], price: 0 }).get(key);
+    const key = l.bowl ? `bowl:${l.id}` : itemLabel(l);
+    const g = by.get(key) || by.set(key, { label: l.bowl ? l.bowl.kiosk_name : key, qty: 0, notes: [], price: 0,
+      parts: l.bowl ? l.bowl.kiosk : null, who: l.bowl ? l.user.name : "" }).get(key);
     g.qty += l.qty;
     g.price += l.price * l.qty;
     if (l.note) g.notes.push({ note: l.note, who: l.user.name, qty: l.qty });
@@ -1327,12 +1589,14 @@ function summaryText(o, perPerson) {
       out.push(`👤 ${p.name}`);
       p.ls.forEach((l) => {
         const others = [l.user, ...sharers(l).map((w) => w.user)].filter((u) => u.id !== uid);
-        out.push(`  • ${l.qty}× ${itemLabel(l)}${l.note ? ` (${l.note})` : ""}${others.length ? tr(` 👥 متقاسمها مع ${others.map(firstName).join(" و")}`, ` 👥 shared with ${others.map(firstName).join(" & ")}`) : ""}`);
+        out.push(`  • ${l.qty}× ${l.bowl ? l.bowl.kiosk_name : itemLabel(l)}${l.note ? ` (${l.note})` : ""}${others.length ? tr(` 👥 متقاسمها مع ${others.map(firstName).join(" و")}`, ` 👥 shared with ${others.map(firstName).join(" & ")}`) : ""}`);
+        if (l.bowl) l.bowl.kiosk.forEach((t) => out.push(`     ${t}`));
       });
     }
   } else {
     for (const g of summaryGroups(o)) {
-      out.push(`• ${g.qty}× ${g.label}`);
+      out.push(`• ${g.qty}× ${g.label}${g.who ? ` (${g.who})` : ""}`);
+      if (g.parts) g.parts.forEach((t) => out.push(`   ${t}`));
       g.notes.forEach((n) => out.push(`   ↳ ${n.qty > 1 ? n.qty + "× " : ""}${n.note}`));
     }
   }
@@ -1351,7 +1615,7 @@ function summaryCard(o, inSheet = false) {
     <div class="${inSheet ? "" : "card"} summary">
       ${inSheet ? "" : `<div class="hint" style="margin:0 0 8px">${tr("انسخه والصقه في التطبيق أو اقرأه للمطعم", "Copy and paste it into the app, or read it out to the restaurant")}</div>`}
       <div class="seg"><button class="on" data-mode="items">${tr("حسب الصنف", "By item")}</button><button data-mode="people">${tr("حسب الشخص", "By person")}</button></div>
-      <div class="sum-list" data-view="items">${groups.map((g) => `<div class="sum-row"><b class="sum-qty">${g.qty}×</b><span class="grow">${esc(g.label)}
+      <div class="sum-list" data-view="items">${groups.map((g) => `<div class="sum-row"><b class="sum-qty">${g.qty}×</b><span class="grow">${esc(g.label)}${g.who ? ` <span class="muted small">· ${esc(g.who)}</span>` : ""}${g.parts ? `<div class="bowl-parts" dir="ltr">${g.parts.map(esc).join("<br>")}</div>` : ""}
           ${g.notes.map((n) => `<div class="note">↳ ${n.qty > 1 ? n.qty + "× " : ""}${esc(n.note)} <span class="muted">· ${esc(n.who)}</span></div>`).join("")}</span>
           ${o.shared ? "" : `<span class="price small muted">${money(g.price)}</span>`}</div>`).join("")}
         ${shared.length ? `<div class="sum-shared">${shared.map((l) => `<div>👥 ${l.qty}× ${esc(itemLabel(l))}: ${tr(`متقاسمينها ${[l.user, ...sharers(l).map((w) => w.user)].map((u) => esc(firstName(u))).join(" و")} · كل واحد ${money(partOf(l, l.user.id))}`, `shared by ${[l.user, ...sharers(l).map((w) => w.user)].map((u) => esc(firstName(u))).join(" & ")} · ${money(partOf(l, l.user.id))} each`)}</div>`).join("")}</div>` : ""}</div>
@@ -1420,6 +1684,15 @@ function wireDelivery(o) {
   if (ar) ar.onclick = () => act(() => api(`/orders/${o.id}/arrived`, {}), tr("🍽 بلّغنا الكل إن الأكل وصل", "🍽 We told everyone the food's here"), "success")
     .then((done) => done && celebrate(["🍽", "😋", "🎉"]));
   if (eta) eta.onclick = () => etaSheet(o);
+}
+
+/** At a build-your-own restaurant: the way into building a bowl, instead of the menu. */
+function bowlPicker(o, mine) {
+  const b = o.builder, n = mine.filter((l) => l.bowl).length;
+  return `<div class="section">${tr("طلبك", "Your order")} <small>${tr("ابنِ البول على كيفك", "Build it your way")}</small></div>
+    <a class="card tap bowl-cta" href="#/bowl/${o.id}"><span class="bowl-cta-ic">🥗</span><span class="grow"><b>${esc(b.name)}</b>
+      <div class="small muted">${tr(`يبدأ من ${money(b.price)}${b.discount ? ` · خصم ${b.discount}%` : ""}`, `From ${money(b.price)}${b.discount ? ` · ${b.discount}% off` : ""}`)}</div></span>
+      <span class="btn sm">${n ? tr("➕ بول ثاني", "➕ Another bowl") : tr("ابدأ", "Start")}</span></a>`;
 }
 
 function menuPicker(o, mine, emo) {
@@ -1518,13 +1791,13 @@ async function eaterSheet(o) {
     ${o.shared ? `<label class="field">${tr("أكل إيه؟", "What did they eat?")}</label>
       <select class="input" id="item">${menu.map((it) => `<option value="${it.id}">${esc(it.name)}</option>`).join("")}</select>`
     : `<label class="field">${tr("أكل إيه؟", "What did they eat?")}</label>
-      <button class="radio on" data-how="own"><i></i><span class="grow">${tr("🍽 صنف لوحده", "🍽 A dish of their own")}</span></button>
+      <button class="radio on" data-how="own"><i></i><span class="grow">${o.builder ? tr("🥗 نبني له بول", "🥗 Build them a bowl") : tr("🍽 صنف لوحده", "🍽 A dish of their own")}</span></button>
       ${lines.length ? `<button class="radio" data-how="share"><i></i><span class="grow">${tr("🤝 قسم صنف مع حد", "🤝 Shared someone's dish")}</span></button>` : ""}
-      <div id="own">
+      <div id="own">${o.builder ? `<div class="hint">${tr("بعد ما تختار الشخص، نفتح لك صانع البول تبنيه له.", "Once you pick the person, the bowl builder opens so you can build theirs.")}</div>` : `
         <select class="input" id="dish"><option value="">${tr("اختر الصنف", "Pick the dish")}</option>${menu.flatMap((it) => it.variants.map((v) =>
           `<option value="${v.id}">${esc(it.name)}${v.name ? ` (${esc(v.name)})` : ""} · ${money(v.price)}</option>`)).join("")}<option value="custom">${tr("✍️ صنف من خارج المنيو", "✍️ Not on the menu")}</option></select>
         <div id="cust" hidden><input class="input" id="cname" style="margin-top:8px" placeholder="${tr("اسم الصنف", "Dish name")}"><input class="input num" id="cprice" style="margin-top:8px" inputmode="decimal" placeholder="${tr("سعر الحبة", "Unit price")}"></div>
-        <label class="field">${tr("الكمية", "Quantity")}</label><input class="input num" id="eq" inputmode="numeric" value="1">
+        <label class="field">${tr("الكمية", "Quantity")}</label><input class="input num" id="eq" inputmode="numeric" value="1">`}
       </div>
       <div id="share" hidden>
         <select class="input" id="line">${lines.map((l) => `<option value="${l.id}">${esc(l.user.name)}: ${l.qty > 1 ? `${l.qty}× ` : ""}${esc(itemLabel(l))} · ${money(l.price * l.qty)}</option>`).join("")}</select>
@@ -1545,6 +1818,11 @@ async function eaterSheet(o) {
       const user_id = +$("#who", b).value;
       if (!user_id) return toast(tr("اختر الشخص", "Pick the person"), true);
       const body = { user_id };
+      if (o.builder && how === "own") {
+        closeSheet();
+        location.hash = `#/bowl/${o.id}/for/${user_id}`;
+        return;
+      }
       if (o.shared) body.item_id = +$("#item", b).value;
       else if (how === "share") body.share_line = +$("#line", b).value;
       else if (dish.value === "custom") {
@@ -1882,10 +2160,11 @@ function cartSheet(o) {
   const who = (l) => (l.with || []).map((w) => `<span class="pchip-sm ${w.status}">${w.status === "accepted" ? "✅" : "⏳"} ${esc(firstName(w.user))}<button data-unshare="${l.id}:${w.user.id}" aria-label="${tr("شيل", "Remove")}">✕</button></span>`).join("");
   openSheet(`<div class="row between"><p class="title">${tr("🛒 سلتي", "🛒 My cart")}</p><span class="muted small">${esc(o.restaurant)}</span></div>
     <div class="list" style="margin-top:8px">${mine.map((l) => `<div class="line list-item">
-      <span class="grow"><b>${esc(itemLabel(l))}</b><button class="note-edit" data-note-l="${l.id}">${l.note ? `📝 ${esc(l.note)} ✏️` : tr("📝 أضف ملاحظة", "📝 Add a note")}</button>
+      <span class="grow"><b>${esc(itemLabel(l))}</b>${bowlParts(l)}<button class="note-edit" data-note-l="${l.id}">${l.note ? `📝 ${esc(l.note)} ✏️` : tr("📝 أضف ملاحظة", "📝 Add a note")}</button>
         <div class="share-row">${who(l)}<button class="note-edit" data-share="${l.id}">👥 ${l.with?.length ? tr("أضف", "Add") : tr("حد ياكل معك؟", "Sharing with someone?")}</button></div>
         <div class="small price" style="margin-top:2px">${sharers(l).length ? tr(`نصيبك ${money(partOf(l, S.me.id))} <span class="muted">من ${money(l.price * l.qty)}</span>`, `Your share ${money(partOf(l, S.me.id))} <span class="muted">of ${money(l.price * l.qty)}</span>`) : money(l.price * l.qty)}</div></span>
-      <span class="stepper"><button data-qty="${l.id}:${l.qty - 1}" aria-label="${tr("أنقص", "Decrease")}">${l.qty > 1 ? "−" : "🗑"}</button><b>${l.qty}</b><button data-qty="${l.id}:${l.qty + 1}" aria-label="${tr("زد", "Increase")}">+</button></span>
+      ${l.bowl ? `<span class="stepper"><button data-qty="${l.id}:0" aria-label="${tr("شيل", "Remove")}">🗑</button><a class="bowl-edit" href="#/bowl/${o.id}/${l.id}" aria-label="${tr("عدّل البول", "Edit the bowl")}">✏️</a></span>`
+        : `<span class="stepper"><button data-qty="${l.id}:${l.qty - 1}" aria-label="${tr("أنقص", "Decrease")}">${l.qty > 1 ? "−" : "🗑"}</button><b>${l.qty}</b><button data-qty="${l.id}:${l.qty + 1}" aria-label="${tr("زد", "Increase")}">+</button></span>`}
     </div>`).join("")}</div>
     ${withMe.length ? `<div class="po-h">${tr("🤝 تتقاسمها مع غيرك", "🤝 Shared with others")}</div><div class="list">${withMe.map((l) => `<div class="line list-item">
       <span class="grow"><b>${l.qty > 1 ? `${l.qty}× ` : ""}${esc(itemLabel(l))}</b><div class="small muted">${tr(`طلب ${esc(l.user.name)}`, `${esc(l.user.name)}'s order`)}${sharers(l).length > 1 ? tr(` · معكم ${sharers(l).filter((w) => w.user.id !== S.me.id).map((w) => esc(firstName(w.user))).join("، ")}`, ` · also with ${sharers(l).filter((w) => w.user.id !== S.me.id).map((w) => esc(firstName(w.user))).join(", ")}`) : ""}</div>
@@ -1899,7 +2178,8 @@ function cartSheet(o) {
       : `<button class="btn ok block" id="confirm" style="margin-top:12px">${tr(`✅ أكّد طلبي (${money(total)})`, `✅ Confirm my order (${money(total)})`)}</button>
          <div class="hint">${tr("⚠️ اللي ما يأكد طلبه ما ينحسب لما تقفل الإضافة", "⚠️ Unconfirmed orders don't count once the order is locked")}</div>`}
     <div class="btns"><button class="btn ghost" id="more">${tr("➕ أضف المزيد", "➕ Add more")}</button><button class="btn ghost" id="leave">${tr("🚪 انسحاب", "🚪 Leave order")}</button></div>`, (b) => {
-    $("#more", b).onclick = closeSheet;
+    $("#more", b).onclick = () => { closeSheet(); if (o.builder) location.hash = `#/bowl/${o.id}`; };
+    b.querySelectorAll(".bowl-edit").forEach((x) => x.addEventListener("click", closeSheet));
     const cf = $("#confirm", b);
     if (cf) cf.onclick = () => confirmSheet(`<div style="text-align:start"><div style="margin-bottom:8px">${tr(`تأكيد طلبك من ${esc(o.restaurant)}:`, `Confirm your order from ${esc(o.restaurant)}:`)}</div>
         ${[...mine, ...withMe].map((l) => `<div class="small" style="font-weight:500">• ${l.qty}× ${esc(itemLabel(l))}${l.note ? ` <span class="muted">(${esc(l.note)})</span>` : ""}${
@@ -1975,7 +2255,7 @@ function noteSheet(o, l, after) {
 /** The organizer fixes one person's line: price per piece (extras) and the note. */
 function lineEditSheet(o, l) {
   openSheet(`<div class="row">${ava(l.user)}<span class="grow"><p class="title" style="margin:0">${tr(`✏️ طلب ${esc(l.user.name)}`, `✏️ ${esc(l.user.name)}'s order`)}</p>
-      <div class="small muted">${l.qty}× ${esc(itemLabel(l))}</div></span></div>
+      <div class="small muted">${l.qty}× ${esc(itemLabel(l))}</div>${bowlParts(l)}</span></div>
     ${l.note ? `<div class="banner" style="margin-top:12px">📝 <span class="grow">${esc(l.note)}</span></div>` : ""}
     <label class="field">${tr("سعر الحبة", "Unit price")}</label>
     <div class="row" style="gap:8px"><input class="input num grow" id="lp" inputmode="decimal" value="${amount(l.price)}">
@@ -2482,6 +2762,10 @@ async function pageRestaurant(rid) {
       <div class="row between"><span class="grow">👥 ${tr("فاتورة مشتركة", "Split bill")}<div class="small muted">${tr("كل شخص يختار فقط، والإجمالي يُقسم بالتساوي", "Everyone just picks, and the total is split evenly")}</div></span>
         <button class="btn sm ${r.shared ? "" : "ghost"}" id="shared">${r.shared ? tr("مفعّل", "On") : tr("غير مفعّل", "Off")}</button></div>
     </div>
+    ${r.builder ? `<div class="section">${tr("المنيو", "Menu")}</div><div class="card"><b>🥗 ${esc(r.builder.name)}</b>
+      <div class="small muted" style="margin-top:4px">${r.builder.sections.map((sec) => `${esc(sec.name)} ${sec.items.length}`).join(" · ")}</div>
+      <div class="hint">${tr("هذا المطعم «اصنع بنفسك»: كل واحد يبني طلبه. الأقسام والأسعار تتعدّل من ملف الإعداد.", "This restaurant is build-your-own: everyone builds their order. Its sections and prices come from its config file.")}</div></div>` : ""}
+    <div ${r.builder ? "hidden" : ""}>
     <div class="section">${tr("الأصناف", "Items")} <small>${r.menu.length}</small></div>
     ${r.menu.length ? groups.map((g) => `${sections.length ? `<div class="sec-title">${esc(g.name || tr("بدون قسم", "No section"))}</div>` : ""}<div class="card list" style="padding-top:4px;padding-bottom:4px">${g.items.map((it) => `<div class="line list-item"><span class="grow"><b>${esc(it.name)}</b>
         ${r.shared ? "" : `<div class="small muted">${it.variants.map((v) => `${esc(v.name)} ${amount(v.price)}`.trim()).join(tr("، ", ", "))}</div>`}</span>
@@ -2497,6 +2781,7 @@ async function pageRestaurant(rid) {
       <div class="hint">${r.shared ? tr("كل خيار في سطر، بدون أسعار.", "One option per line, no prices.") : tr("كل صنف في سطر: <code>بيبسي 3</code> أو بأحجام <code>شاورما: صغير 12، كبير 18</code>. إذا كتبت اسم صنف موجود تتحدث أسعاره.", "One item per line: <code>Pepsi 3</code> or with sizes <code>Shawarma: small 12, large 18</code>. Typing an existing item's name updates its prices.")}
         <br>${tr("للأقسام اكتب سطر يبدأ بـ <code># مشروبات</code> والأصناف اللي تحته تنحط فيه.", "For sections, write a line starting with <code># Drinks</code> and the items below it go into it.")}</div>
       <button class="btn block" id="save" style="margin-top:10px">${tr("حفظ الأصناف", "Save items")}</button>
+    </div>
     </div>
     <div class="btns"><button class="btn danger" id="delr">🗑 ${tr("حذف المطعم", "Delete restaurant")}</button></div>`;
   const setPic = async (kind, image) => {
