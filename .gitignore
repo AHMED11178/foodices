@@ -1,0 +1,55 @@
+# ---------------------------------------------------------------------------------------------
+# Private: these stay on the server that runs the bot and never go into the repo.
+# See "What's not in this repo" in README.md.
+# ---------------------------------------------------------------------------------------------
+
+# Secrets: bot token, group id, admin ids, push notification key
+.env
+*.pem
+
+# Team data: names, orders, debts, payments (the database, its backups and test copies)
+*.db
+*.db.*
+*.db-journal
+*.db-wal
+*.db-shm
+*.sql
+
+# Team members' photos and bill photos
+avatars/
+receipts/
+
+# Logs (names, ids, the server's public address)
+*.log
+
+# Restaurant photos and logos taken from delivery apps, and food-type icons: not ours to share
+webapp/dishes/
+webapp/covers/
+webapp/logos/
+webapp/cuisines/
+
+# Real restaurant menus (menus/example.txt shows the format)
+menus/*
+!menus/example.txt
+
+# Private add-on: bringing restaurants in from HungerStation (see foodbot/importer.py)
+*hungerstation*
+foodbot/importer_addon.py
+scripts/fill_dish_photos.py
+
+# The owner's own notes and backups
+.private/
+CLAUDE.local.md
+
+# Built from foodbot/ocr.swift (see README)
+bin/
+
+# ---------------------------------------------------------------------------------------------
+# Noise
+# ---------------------------------------------------------------------------------------------
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+.idea/
+.vscode/

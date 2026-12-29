@@ -1,0 +1,14 @@
+// An example menu file for scripts/import_menus.py (made-up restaurants and prices).
+// One restaurant per "#" line, then one dish per line: a name and a price, or sizes with their prices.
+// Flags after "|": "نوع: ..." sets the food type used when voting; "مشترك" makes a headcount restaurant
+// (people pick one option, and the final bill total is split equally).
+
+# برجر الحي | نوع: برجر
+برجر لحم 22
+برجر دجاج: عادي 18، دبل 25
+بطاطس: صغير 6، كبير 9
+بيبسي 3
+
+# مندي البيت | مشترك | نوع: رز ودجاج
+دجاج مندي
+لحم مندي
