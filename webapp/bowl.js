@@ -10,27 +10,30 @@ const TAU = Math.PI * 2;
 const rng=a=>()=>{a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296};
 const hash=s=>{let h=2166136261;for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619)}return h>>>0};
 
-/** Price of a bowl, the same rules as foodbot/builder.py (the server's price is the one that counts).
-    -> {total, pay, off, costs: {id: what it adds}, free: Set of included regular add-ons, used, extra} */
+/** Price of a bowl, the same rules as foodbot/builder.py (the server's price is the one that counts). Each one of
+    an ingredient (s.qty) counts as a pick. -> {total, pay, off, costs: {id: what all of it adds},
+    used: included regular add-ons used, extra: regular add-ons past them} */
 function quote(cfg, s) {
   const items = {};
   cfg.sections.forEach((sec) => sec.items.forEach((it) => (items[it.id] = it)));
-  const costs = {};
-  let free = new Set(), used = 0, extra = 0;
+  const costs = {}, qty = s.qty || {};
+  let used = 0, extra = 0;
   for (const sec of cfg.sections) {
     const ids = s[sec.key] || [];
+    const units = ids.flatMap((id) => Array(qty[id] || 1).fill(id));  // each one of an ingredient, in pick order
+    ids.forEach((id) => (costs[id] = 0));
+    let free;
     if (sec.key === "addon") {
-      const regular = ids.filter((id) => !items[id].premium);
-      free = new Set(regular.map((id, i) => ({ id, i, p: items[id].price })).sort((a, b) => b.p - a.p || a.i - b.i)
-        .slice(0, cfg.free_addons).map((o) => o.id));
+      const regular = units.map((id, n) => n).filter((n) => !items[units[n]].premium);
+      free = new Set(regular.sort((a, b) => items[units[b]].price - items[units[a]].price || a - b).slice(0, cfg.free_addons));
       used = Math.min(cfg.free_addons, regular.length);
       extra = Math.max(0, regular.length - cfg.free_addons);
-      ids.forEach((id) => (costs[id] = free.has(id) ? 0 : items[id].price));
-    } else ids.forEach((id, i) => (costs[id] = i < sec.included ? 0 : items[id].price));
+    } else free = new Set(units.map((id, n) => n).slice(0, sec.included));
+    units.forEach((id, n) => { if (!free.has(n)) costs[id] += items[id].price; });
   }
   const total = cfg.price + Object.values(costs).reduce((a, b) => a + b, 0);
   const pay = Math.round((total * (100 - cfg.discount)) / 100);
-  return { total, pay, off: total - pay, costs, free, used, extra };
+  return { total, pay, off: total - pay, costs, used, extra };
 }
 
 /** The bowl scene on opts.canvas inside opts.stage. opts: {canvas, stage, top, tag: {box, text, side, remove},
@@ -44,7 +47,7 @@ const TXT = opts.text;
 const FONT = getComputedStyle(document.body).fontFamily || "system-ui, sans-serif";
 const IT = {};
 opts.cfg.sections.forEach((sec) => sec.items.forEach((it) => (IT[it.id] = { id: it.id, name: it.name, sec: sec.key, price: it.price, prem: it.premium, look: it.look })));
-const S = { base: [], protein: [], addon: [], dressing: [], side: false };
+const S = { base: [], protein: [], addon: [], dressing: [], side: false, qty: {} };
 /* How each ingredient falls: n pieces, s size, t thickness, p spread, b bounce, f leaf drift, w scatter wide, fk footprint, c crumb colour, d drawing */
 const LK={
 gchicken:{n:6,s:.19,t:.06,p:.2,b:.1,c:'#d9a866',d:'gchicken'},tikka:{n:7,s:.08,t:.08,p:.2,b:.15,c:'#c85226',d:'tikka'},
@@ -173,7 +176,7 @@ function pickCenter(lk){if(lk.w)return[(Math.random()-.5)*.1,-.06];let best=[0,-
   for(let k=0;k<40;k++){const a=Math.random()*TAU,r=Math.sqrt(Math.random())*.6,x=Math.cos(a)*r,z=Math.sin(a)*r*.9-.04;if(!inside(x,z,.62))continue;let s=smax(x,z,.06)*2,n=2;for(let q=0;q<6;q++){const b=q/6*TAU;s+=smax(x+Math.cos(b)*lk.p*.8,z+Math.sin(b)*lk.p*.8,.05);n++}const v=s/n+Math.max(0,z)*.06+Math.random()*.012;if(v<bs){bs=v;best=[x,z]}}
   return best}
 function slide(x,z,fp){for(let k=0;k<6;k++){let bx=x,bz=z,bh=smax(x,z,fp*.5);for(let a=0;a<8;a++){const an=a/8*TAU+k,nx=x+Math.cos(an)*fp*.7,nz=z+Math.sin(an)*fp*.7;if(!inside(nx,nz,RMAX-fp*.4))continue;const h=smax(nx,nz,fp*.5);if(h<bh-fp*.3){bh=h;bx=nx;bz=nz}}if(bx===x&&bz===z)break;x=bx;z=bz}return[x,z]}
-function addIng(id,delay){
+function addIng(id,delay,hand){hand=hand||0;
   const lk=LKI[id],now=performance.now(),gap=RM?0:Math.min(60,420/lk.n),m=RMAX-lk.s*.4;
   buildHB(BV.tL);settle();const [cx,cz]=pickCenter(lk);let top=-9;
   for(let i=0;i<lk.n;i++){
@@ -182,12 +185,12 @@ function addIng(id,delay){
     const fp=lk.s*(lk.fk||.75);[x,z]=slide(x,z,fp);
     const b=smax(x,z,fp*.55),ry=b+lk.t*.5;stamp(x,z,fp,b,lk.t);if(ry>top)top=ry;
     const y0=(CY+z*SN*SC+40+Math.random()*90)/(CS*SC);
-    PCS.push({id,v:(Math.random()*5)|0,x,z,y:RM?ry:Math.max(y0,ry+.5),vy:-1.2,ry,fp,t:lk.t,b:lk.b,f:lk.f||0,t0:now+delay+i*gap,st:0,sq:0,sp:(Math.random()-.5)*3,ph:Math.random()*TAU});
+    PCS.push({id,hand,v:(Math.random()*5)|0,x,z,y:RM?ry:Math.max(y0,ry+.5),vy:-1.2,ry,fp,t:lk.t,b:lk.b,f:lk.f||0,t0:now+delay+i*gap,st:0,sq:0,sp:(Math.random()-.5)*3,ph:Math.random()*TAU});
   }
   buildHB(BV.L);settle();
-  TAGS.push({text:IT[id].name,x:cx,z:cz,y:top+.1,t0:now+delay+(RM?0:420)});if(TAGS.length>3)TAGS.shift();
+  TAGS.push({id,text:IT[id].name+(hand?` ×${hand+1}`:''),x:cx,z:cz,y:top+.1,t0:now+delay+(RM?0:420)});if(TAGS.length>3)TAGS.shift();
 }
-function remIng(id){const now=performance.now();for(const p of PCS)if(p.id===id&&p.st!==2){if(p.st===0){p.dead=1;continue}p.st=2;p.pt=now+(RM?0:Math.random()*120)}settleAt=now+(RM?0:150);TAGS=TAGS.filter(t=>t.text!==IT[id].name)}
+function remIng(id,from){from=from||0;const now=performance.now();for(const p of PCS)if(p.id===id&&(p.hand||0)>=from&&p.st!==2){if(p.st===0){p.dead=1;continue}p.st=2;p.pt=now+(RM?0:Math.random()*120)}settleAt=now+(RM?0:150);TAGS=TAGS.filter(t=>t.id!==id)}
 function crumbs(p){const [x,y]=P(p.x,p.y,p.z),c=LKI[p.id].c;for(let i=0;i<3;i++)CR.push({x,y,vx:(Math.random()-.5)*170,vy:-110-Math.random()*170,l:0,c,r:1.5+Math.random()*2.2})}
 function pour(id,half){if(RM)return;const p=RICEI[id],now=performance.now();for(let i=0;i<64;i++){let x,z,k=0;do{x=(Math.random()-.5)*1.3;z=(Math.random()-.5)*1.1-.05;k++}while((x*x+z*z>.4||(half&&x<.06))&&k<30);PR.push({x,z,y:(CY+z*SN*SC+20+Math.random()*140)/(CS*SC),vy:-1,t0:now+i*8,a:Math.random()*3,c:p.gr[(Math.random()*p.gr.length)|0]})}}
 function syncBases(){
@@ -203,10 +206,12 @@ function syncSauces(delay){const now=performance.now();for(const s of SV)if(!S.d
   for(const id of S.dressing)if(!SV.some(s=>s.id===id&&!s.dead)){SV.push({id,t:0,tv:0,r:0,rv:0,fill:0,t0:now+(delay||0),dead:0});if(!S.side)TAGS.push({text:IT[id].name,x:0,z:-.1,y:.02,t0:now+(delay||0)+500,sauce:1})}
   S.dressing.forEach((id,i)=>{const s=SV.find(s=>s.id===id&&!s.dead);if(s)s.slot=i})}
 function sync(step){step=step||0;syncBases();
-  const want=[...S.protein,...S.addon],have=new Set(PCS.filter(p=>p.st!==2&&!p.dead).map(p=>p.id));
-  for(const id of have)if(!want.includes(id))remIng(id);
+  // one handful per one of an ingredient (p.hand numbers them), so 3 chicken drop 3 handfuls
+  const want=new Map([...S.protein,...S.addon].map(id=>[id,S.qty[id]||1])),have=new Map();
+  for(const p of PCS)if(p.st!==2&&!p.dead)have.set(p.id,Math.max(have.get(p.id)||0,(p.hand||0)+1));
+  for(const [id,n] of have)if(!want.has(id))remIng(id);else if(n>want.get(id))remIng(id,want.get(id));
   let d=step&&S.base.length&&BV.L<LEVEL-.05?650:0;
-  for(const id of want)if(!have.has(id)){addIng(id,d);d+=step}
+  for(const [id,n] of want)for(let h=Math.min(have.get(id)||0,n);h<n;h++){addIng(id,d,h);d+=step}
   syncSauces(step?d+250:0);dirty()}
 function wipe(){PCS=[];SV=[];PR=[];CR=[];TAGS=[];BV.items=[];BV.L=BV.tL=-D;buildHB(-D);settle();sync()}
 
@@ -367,7 +372,7 @@ const warm = () => { const ids = Object.keys(RICEI); const id = ids[k++]; if (id
 setTimeout(warm, 3500);
 return {
   /** Show these picks; `step` (ms) staggers the ingredients that drop in. */
-  set(p, step) { for (const key of ["base", "protein", "addon", "dressing"]) S[key] = [...(p[key] || [])]; S.side = !!p.side; hideTag(); sync(step || 0); },
+  set(p, step) { for (const key of ["base", "protein", "addon", "dressing"]) S[key] = [...(p[key] || [])]; S.side = !!p.side; S.qty = { ...(p.qty || {}) }; hideTag(); sync(step || 0); },
   icons() { for (const id in IT) icon(id); },
   thumb, layout, destroy,
 };

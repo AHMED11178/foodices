@@ -263,6 +263,24 @@ class WebTest(WebBase):
         await self.ok(ORG, f"/orders/{oid}/close", {})
         await self.fails(MEM, f"/lines/{lid}/bowl", {"options": self.BOWL})
 
+    async def test_more_than_one_of_an_ingredient(self):
+        rid = await self.bowl_restaurant()
+        oid = await self.order(rid)
+        two = {"base": ["white"], "protein": ["chicken"], "addon": ["corn"], "qty": {"white": 2, "chicken": 2, "corn": 3}}
+        await self.ok(MEM, f"/orders/{oid}/lines", {"options": two})
+        line = self.line_of(await self.ok(MEM, f"/orders/{oid}"), MEM)
+        # 2nd rice 3, chicken 8 x2, corn: 2 of the 3 included, the 3rd 2; then 10% off
+        self.assertEqual(line["price"], round((2000 + 300 + 1600 + 200) * 0.9))
+        self.assertEqual(line["bowl"]["picks"]["qty"], {"white": 2, "chicken": 2, "corn": 3})
+        self.assertEqual(line["bowl"]["kiosk"][:3], ["Base: White Rice ×2", "Protein: Grilled Chicken ×2", "Add-ons: Corn ×3"])
+        # the same bowl with a different amount is a different past bowl
+        await self.ok(MEM, f"/lines/{line['id']}/bowl", {"options": {**two, "qty": {"corn": 3}}})
+        await self.ok(MEM, f"/orders/{oid}/lines", {"options": two})
+        past = (await self.ok(MEM, f"/restaurants/{rid}/bowls"))["bowls"]
+        self.assertEqual([b["picks"]["qty"] for b in past], [{"white": 2, "chicken": 2, "corn": 3}, {"corn": 3}])
+        await self.fails(MEM, f"/orders/{oid}/lines", {"options": {**two, "qty": {"corn": 6}}}, "5")
+        self.assertEqual((await self.ok(MEM, f"/restaurants/{rid}"))["builder"]["max_each"], 5)
+
     async def test_organizer_builds_a_bowl_for_someone_who_ate_with_us(self):
         rid = await self.bowl_restaurant()
         oid = await self.order(rid)

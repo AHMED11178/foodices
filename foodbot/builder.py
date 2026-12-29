@@ -5,6 +5,8 @@ A restaurant has a builder when restaurants.builder holds its config (JSON, set 
 menus/example-bowl.json shows the format). A bowl on an order line keeps its picks in lines.options, with a snapshot
 of the names and prices picked, so a later menu change never rewrites past orders.
 
+Any ingredient can be taken more than once (picks["qty"], up to MAX_EACH). Each one counts as a pick for the price.
+
 Prices, in the restaurant's words: the bowl's price includes the first `included` picks of the base and of the
 dressing, and `free_addons` regular add-ons. Those included add-on slots go to the priciest regular add-ons picked,
 so the order you tap them in never changes the total. Proteins and premium add-ons always cost their price. The
@@ -19,6 +21,7 @@ from .common import tr
 log = logging.getLogger(__name__)
 
 SECTIONS = ("base", "protein", "addon", "dressing")
+MAX_EACH = 5  # the most of one ingredient in a bowl
 # how a bowl is described: (key, Arabic, English); "premium" is the add-ons that are always charged
 LABELS = (("base", "الرز", "Base"), ("protein", "البروتين", "Protein"), ("addon", "الإضافات", "Add-ons"),
           ("premium", "إضافات مميزة", "Premium add-ons"), ("dressing", "الصوص", "Sauce"))
@@ -122,8 +125,10 @@ def of(restaurant):
 
 
 def clean(cfg, picks):
-    """The app's picks -> {"base": [ids], "protein": [...], "addon": [...], "dressing": [...], "side": bool}.
-    Unknown and repeated ids are dropped. Raises Invalid (with a message for people) past a limit or without a base."""
+    """The app's picks -> {"base": [ids], "protein": [...], "addon": [...], "dressing": [...], "side": bool,
+    "qty": {id: how many, only when more than 1}}. Unknown and repeated ids are dropped, and so is a quantity that
+    isn't a whole number or is for something not picked. Section limits count kinds, not quantities. Raises Invalid
+    (with a message for people) past a limit or without a base."""
     picks = picks if isinstance(picks, dict) else {}
     out = {"side": bool(picks.get("side"))}
     for sec in cfg["sections"]:
@@ -138,23 +143,38 @@ def clean(cfg, picks):
         out[key] = ids
     if not out["dressing"]:
         out["side"] = False
+    got, out["qty"] = picks.get("qty"), {}
+    picked = {i for k in SECTIONS for i in out[k]}
+    for i, n in (got.items() if isinstance(got, dict) else ()):
+        if i not in picked or not isinstance(n, int) or isinstance(n, bool) or n < 2:
+            continue
+        if n > MAX_EACH:
+            raise Invalid(tr(f"❗ تقدر تاخذ {MAX_EACH} بس من {cfg['items'][i]['name'][0]}",
+                             f"❗ You can have up to {MAX_EACH} of {cfg['items'][i]['name'][1]}"))
+        out["qty"][i] = n
     return out
 
 
+def _qty(picks, i):
+    return (picks.get("qty") or {}).get(i, 1)
+
+
 def quote(cfg, picks):
-    """Clean picks -> {"total", "pay", "off", "costs": {id: what it adds}}, in halalas."""
+    """Clean picks -> {"total", "pay", "off", "costs": {id: what it adds, for all of it}}, in halalas."""
     items, costs = cfg["items"], {}
     for sec in cfg["sections"]:
         ids = picks[sec["key"]]
+        units = [i for i in ids for _ in range(_qty(picks, i))]  # each one of an ingredient, in pick order
+        for i in ids:
+            costs[i] = 0
         if sec["key"] == "addon":
-            regular = [i for i in ids if not items[i]["premium"]]
-            ranked = sorted(range(len(regular)), key=lambda n: (-items[regular[n]]["price"], n))
-            free = {regular[n] for n in ranked[:cfg["free_addons"]]}
-            for i in ids:
-                costs[i] = 0 if i in free else items[i]["price"]
+            regular = [n for n, i in enumerate(units) if not items[i]["premium"]]
+            free = set(sorted(regular, key=lambda n: (-items[units[n]]["price"], n))[:cfg["free_addons"]])
         else:
-            for n, i in enumerate(ids):
-                costs[i] = 0 if n < sec["included"] else items[i]["price"]
+            free = set(range(min(sec["included"], len(units))))
+        for n, i in enumerate(units):
+            if n not in free:
+                costs[i] += items[i]["price"]
     total = cfg["price"] + sum(costs.values())
     pay = int((Decimal(total) * (100 - cfg["discount"]) / 100).quantize(Decimal(1), ROUND_HALF_UP))
     return {"total": total, "pay": pay, "off": total - pay, "costs": costs}
@@ -167,14 +187,16 @@ def snapshot(cfg, picks):
     return json.dumps({"v": 1, "name": cfg["name"], "picks": picks, "discount": cfg["discount"],
                        "total": q["total"], "pay": q["pay"],
                        "items": {i: {"name": cfg["items"][i]["name"], "sec": cfg["items"][i]["sec"],
-                                     "premium": cfg["items"][i]["premium"], "cost": q["costs"][i]} for i in chosen}},
+                                     "premium": cfg["items"][i]["premium"], "qty": _qty(picks, i),
+                                     "cost": q["costs"][i]} for i in chosen}},
                       ensure_ascii=False)
 
 
 def describe(snap, en):
     """A bowl's snapshot -> its lines of text in English (en) or Arabic: base, protein, add-ons, sauce."""
     p, items, lang = snap["picks"], snap["items"], 1 if en else 0
-    names = lambda ids: (", " if en else "، ").join(items[i]["name"][lang] for i in ids)
+    names = lambda ids: (", " if en else "، ").join(items[i]["name"][lang] + (f" ×{_qty(p, i)}" if _qty(p, i) > 1 else "")
+                                                   for i in ids)
     label = {k: (e if en else a) for k, a, e in LABELS}
     out = []
     if p["base"]:
@@ -196,7 +218,7 @@ def describe(snap, en):
 def app_config(cfg):
     """The config for the app, in the request's language."""
     return {"name": tr(*cfg["name"]), "price": cfg["price"], "discount": cfg["discount"], "vat": cfg["vat"],
-            "free_addons": cfg["free_addons"], "sample": cfg.get("sample"),
+            "free_addons": cfg["free_addons"], "max_each": MAX_EACH, "sample": cfg.get("sample"),
             "sections": [{"key": s["key"], "name": tr(*s["name"]), "max": s["max"], "min": s["min"],
                           "included": s["included"],
                           "items": [{"id": i["id"], "name": tr(*i["name"]), "price": i["price"], "premium": i["premium"],
@@ -205,4 +227,5 @@ def app_config(cfg):
 
 def key_of(picks):
     """The same bowl gives the same key (used to list past bowls once each)."""
-    return "|".join(",".join(picks[k]) for k in SECTIONS) + ("|side" if picks["dressing"] and picks["side"] else "")
+    return "|".join(",".join(i + (f"x{_qty(picks, i)}" if _qty(picks, i) > 1 else "") for i in picks[k]) for k in SECTIONS) \
+        + ("|side" if picks["dressing"] and picks["side"] else "")
