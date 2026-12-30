@@ -918,6 +918,14 @@ html.sheet-open body { overflow: clip; }  /* clip, not hidden: the page's sticky
 .trio .tile small { font-size: 11px; line-height: 1.4; }
 .trio .tile .big-emo.has-ic { margin-inline: auto; }
 .duo .tile:nth-child(3) .big-emo.has-ic { background: color-mix(in srgb, #10B981 16%, transparent); color: #059669; }
+/* home: what to eat, vote, split a bill, new restaurant, two by two */
+.duo.quad { gap: 10px; }
+.duo .tile:nth-child(4) .big-emo.has-ic { background: color-mix(in srgb, #F59E0B 18%, transparent); color: #D97706; }
+
+/* split a bill: one row per person, their amount at the end */
+.split-page .sp-mode { margin: 10px 0 4px; }
+.split-page .line .sp-amt { min-height: 40px; text-align: center; flex: none; }
+.split-page .line .icon-btn { width: 34px; height: 34px; flex: none; }
 
 /* the order bar: the latest order, above the tabs on every page */
 #dock {

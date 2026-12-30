@@ -569,6 +569,7 @@ const ROUTES = [
   [/^\/$/, pageHome, "home"],
   [/^\/order\/(\d+)$/, pageOrder, "home"],
   [/^\/new(?:\/(\d+))?$/, pageNew, "home"],
+  [/^\/split(?:\/(\d+))?$/, pageSplit, "home"],
   [/^\/r\/(\d+)$/, pageStore, "home"],
   [/^\/vote$/, pageVote, "home"],
   [/^\/team$/, pageTeam, "team"],
@@ -675,7 +676,7 @@ function flyCover(store) {
 
 /** Render the current page. `soft` re-renders in place (keeps scroll), used by actions and polling. */
 // typed or filled-in text the person has not saved yet; a background refresh must not wipe it
-const unsaved = () => !!view.querySelector(".bowl-page")
+const unsaved = () => !!view.querySelector(".bowl-page, .split-page")
   || [...view.querySelectorAll("input, textarea")].some((el) => el.type !== "file" && el.type !== "checkbox" && el.value !== el.defaultValue);
 
 /** Slide the glass drop under the open tab, stretching a little on the way like a drop of water. */
@@ -903,9 +904,10 @@ async function pageHome() {
     ${d.net || d.pending ? `<a class="card tap wallet" href="#/money"><span class="ic">${I.wallet}</span>
       <span class="grow"><b>${d.pending ? tr(`${d.pending} دفعة بانتظار تأكيدك`, `${d.pending} ${d.pending === 1 ? "payment" : "payments"} to confirm`) : tr("رصيدك", "Your balance")}</b><div class="small muted">${d.net > 0 ? tr("لك عند الفريق", "The team owes you") : d.net < 0 ? tr("عليك للفريق", "You owe the team") : tr("حساباتك", "Your balance")}</div></span>
       ${d.net ? `<b class="price ${d.net > 0 ? "pos" : "neg"}">${signed(d.net)}</b>` : ""}</a>` : ""}
-    <div class="duo trio">
+    <div class="duo quad">
       <button class="tile" id="dice"><span class="big-emo" id="die">🎲</span><b>${tr("وش ناكل؟", "What to eat?")}</b><small>${tr("خلّ التطبيق يختار", "Let the app pick")}</small></button>
       <a class="tile" href="#/vote"><span class="big-emo">🗳</span><b>${d.vote ? tr("التصويت شغّال", "Vote in progress") : tr("سوّوا تصويت", "Start a vote")}</b><small>${d.vote ? tr("صوّت الحين", "Vote now") : tr("والطلب يفتح لحاله", "The order opens by itself")}</small></a>
+      <a class="tile" href="#/split"><span class="big-emo">🧾</span><b>${tr("تقسيم قطة", "Split a bill")}</b><small>${tr("طلبتوا من برّا؟", "Ordered outside the app?")}</small></a>
       <button class="tile" data-new-rest><span class="big-emo">🏪</span><b>${tr("مطعم جديد", "New restaurant")}</b><small>${importer() ? tr(`من ${esc(importer().name)}`, `From ${esc(importer().name)}`) : tr("أضفه بنفسك", "Add it yourself")}</small></button>
     </div>
     ${favs.length ? `<div class="section">${tr("مفضلاتي ❤️", "My favorites ❤️")}</div><div class="rail">${favs.map((r) => `<a class="mini" href="#/r/${r.id}"><span class="mini-cover" style="${coverOf(r.name, r.id)}">${coverEmo(r.id, restEmoji(r))}</span><b class="ellipsis">${esc(r.name)}</b></a>`).join("")}</div>` : ""}
@@ -1446,6 +1448,7 @@ function tracker(status) {
 
 async function pageOrder(id) {
   const o = await api(`/orders/${id}`);
+  if (o.kind === "split") return splitView(o);
   S.data.order = o;
   S.favs.i = new Set(o.fav_items);
   setTitle(`${o.restaurant} · #${o.id}`, true, true);
@@ -1787,7 +1790,7 @@ function sharedEveryone(o) {
 function sharesCard(o) {
   const total = o.shares.reduce((n, s) => n + s.total, 0);
   const me = o.shares.find((s) => s.user.id === S.me.id);
-  const paid = (s) => s.user.id === o.creator.id ? `<span class="pill gray">${tr("👑 المنظم", "👑 Organizer")}</span>`
+  const paid = (s) => s.user.id === o.creator.id ? `<span class="pill gray">${o.kind === "split" ? tr("💳 دفع الفاتورة", "💳 Paid the bill") : tr("👑 المنظم", "👑 Organizer")}</span>`
     : !s.unpaid ? `<span class="pill ok">${tr("✅ دفع", "✅ Paid")}</span>`
     : s.unpaid < s.total ? `<span class="pill warn">${tr(`باقي ${money(s.unpaid)}`, `${money(s.unpaid)} left`)}</span>` : `<span class="pill bad">${tr("ما دفع", "Not paid")}</span>`;
   let mine = "";
@@ -2456,6 +2459,176 @@ async function pageNew(preset) {
       $("#go").disabled = false;
     }
   };
+}
+
+// ---------- split a bill ----------
+
+const isoDay = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Riyadh" });  // 2026-12-30
+const longDay = new Intl.DateTimeFormat(tr("ar-SA-u-ca-gregory-nu-latn", "en-GB"), { timeZone: "Asia/Riyadh", weekday: "long", day: "numeric", month: "long" });
+const dayOf = (iso) => longDay.format(new Date(`${iso}T12:00:00+03:00`));
+
+/** A bill paid outside the app (by phone, at the restaurant) split in it: each share lands on the balance like an
+ *  app order, owed to whoever paid. A new one starts with me in it, since whoever records it usually ate too. */
+async function pageSplit(oid) {
+  setTitle(oid ? tr("تعديل القطة", "Edit the split") : tr("تقسيم قطة", "Split a bill"), true);
+  const [team, { restaurants }, o] = await Promise.all([
+    S.data.team || api("/team").then((t) => (S.data.team = t)).catch(() => []),
+    api("/restaurants"), oid ? api(`/orders/${oid}`) : null]);
+  const today = isoDay.format(new Date());
+  const f = o ? {
+    name: o.restaurant, date: o.meal_on, payer: o.creator.id, mode: o.mode,
+    people: o.shares.map((s) => ({ id: s.user.id, amount: o.mode === "each" ? amount(s.items) : "" })),
+    total: o.bill_total ? amount(o.bill_total) : "", del: o.delivery_fee ? amount(o.delivery_fee) : "", srv: o.service_fee ? amount(o.service_fee) : "",
+  } : { name: "", date: today, payer: S.me.id, mode: "each", people: [{ id: S.me.id, amount: "" }], total: "", del: "", srv: "" };
+  const who = (id) => team.find((t) => t.id === id) || { id, name: "?" };
+  const label = (id) => (id === S.me.id ? tr("أنا", "Me") : esc(who(id).name));
+  view.innerHTML = `<div class="split-page">
+    <div class="card">
+      <label class="field" style="margin-top:0">🍽 ${tr("المطعم", "Restaurant")}</label>
+      <input class="input" id="sp-rest" list="sp-rests" autocomplete="off" value="${esc(f.name)}" placeholder="${tr("اختر من القائمة أو اكتب اسمه", "Pick one or type its name")}">
+      <datalist id="sp-rests">${restaurants.map((r) => `<option value="${esc(r.name)}"></option>`).join("")}</datalist>
+      <label class="field">📅 ${tr("متى أكلتوا؟", "When did you eat?")}</label>
+      <input class="input num" type="date" id="sp-date" max="${today}" value="${f.date}">
+      <div class="hint" id="sp-day"></div>
+      <label class="field">💳 ${tr("مين دفع للمطعم؟", "Who paid the restaurant?")}</label>
+      <select class="input" id="sp-payer">${team.map((p) => `<option value="${p.id}" ${p.id === f.payer ? "selected" : ""}>${label(p.id)}</option>`).join("")}</select>
+      <div class="hint">${tr("الفلوس ترجع له، ونصيبه هو ما ينحسب عليه دين.", "The money goes back to them; their own share is no debt.")}</div>
+    </div>
+    <div class="card">
+      <b>👥 ${tr("مين أكل؟", "Who ate?")}</b>
+      <div class="seg sp-mode" id="sp-mode"><button type="button" data-mode="each">${tr("كل واحد مبلغه", "Each their own amount")}</button><button type="button" data-mode="equal">${tr("بالتساوي", "Equally")}</button></div>
+      <div id="sp-totalbox" hidden><label class="field">${tr("إجمالي الأكل (بدون التوصيل والخدمة)", "Food total (without delivery and service)")}</label>
+        <input class="input num" id="sp-total" inputmode="decimal" value="${esc(f.total)}" placeholder="${tr("مثال: 120", "e.g. 120")}"></div>
+      <div class="list" id="sp-people"></div>
+      <button type="button" class="btn soft block" id="sp-add" style="margin-top:8px">➕ ${tr("أضف شخص", "Add someone")}</button>
+    </div>
+    <div class="card"><div class="row" style="gap:8px">
+      <div class="grow"><label class="field" style="margin-top:0">🚚 ${tr("التوصيل", "Delivery")}</label><input class="input num" id="sp-del" inputmode="decimal" value="${esc(f.del)}" placeholder="0"></div>
+      <div class="grow"><label class="field" style="margin-top:0">🛎 ${tr("الخدمة", "Service")}</label><input class="input num" id="sp-srv" inputmode="decimal" value="${esc(f.srv)}" placeholder="0"></div>
+    </div><div class="hint">${tr("يتقسمون بالتساوي على اللي أكلوا.", "Split equally between everyone who ate.")}</div></div>
+    <label class="receipt-cta"><span class="big-emo">📷</span><span class="grow"><b id="sp-photo-t">${o && o.receipt ? tr("غيّر صورة الفاتورة", "Change the bill's photo") : tr("صورة الفاتورة (اختياري)", "The bill's photo (optional)")}</b>
+      <small class="muted">${tr("تظهر للكل عشان يتأكدون", "Everyone can see it to check")}</small></span><input type="file" accept="image/*" id="sp-photo" hidden></label>
+  </div>`;
+
+  const sum = () => {
+    const fees = (toHalalas(f.del || "0") || 0) + (toHalalas(f.srv || "0") || 0);
+    const food = f.mode === "equal" ? toHalalas(f.total || "0") || 0 : f.people.reduce((n, p) => n + (toHalalas(p.amount || "0") || 0), 0);
+    return food + fees;
+  };
+  const bar = () => showCart(`<span class="n">🧾</span><span class="grow">${oid ? tr("احفظ التعديل", "Save changes") : tr("سجّل القطة", "Record the split")}</span><b>${money(sum())}</b>`, submit);
+  const each = () => f.people.length ? Math.round(sum() / f.people.length) : 0;
+  const people = () => {
+    $("#sp-people").innerHTML = f.people.map((p, i) => `<div class="line list-item">${ava(who(p.id))}
+      <span class="grow">${label(p.id)}${p.id === f.payer ? ` <span class="pill gray">${tr("💳 دفع", "💳 Paid")}</span>` : ""}</span>
+      ${f.mode === "each" ? `<input class="input num sp-amt" data-i="${i}" inputmode="decimal" placeholder="0" value="${esc(p.amount)}" style="width:92px" aria-label="${tr("المبلغ", "Amount")}">`
+        : `<span class="muted small">≈ ${money(each())}</span>`}
+      <button type="button" class="icon-btn" data-rm="${i}" aria-label="${tr("شيل", "Remove")}">${ic("x")}</button></div>`).join("")
+      || `<div class="hint">${tr("أضف اللي أكلوا معك.", "Add the people who ate.")}</div>`;
+    view.querySelectorAll(".sp-amt").forEach((el) => (el.oninput = () => { f.people[+el.dataset.i].amount = el.value; bar(); }));
+    view.querySelectorAll("[data-rm]").forEach((b) => (b.onclick = () => { f.people.splice(+b.dataset.rm, 1); haptic(6); people(); bar(); }));
+  };
+  const mode = (m) => {
+    f.mode = m;
+    $("#sp-mode").querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.mode === m));
+    $("#sp-totalbox").hidden = m !== "equal";
+    people();
+    bar();
+  };
+  const showDay = () => ($("#sp-day").textContent = $("#sp-date").value ? dayOf($("#sp-date").value) : "");
+  $("#sp-mode").querySelectorAll("button").forEach((b) => (b.onclick = () => { mode(b.dataset.mode); haptic(6); }));
+  $("#sp-date").onchange = showDay;
+  $("#sp-payer").onchange = (e) => { f.payer = +e.target.value; people(); };
+  $("#sp-total").oninput = (e) => { f.total = e.target.value; if (f.mode === "equal") people(); bar(); };
+  $("#sp-del").oninput = (e) => { f.del = e.target.value; bar(); };
+  $("#sp-srv").oninput = (e) => { f.srv = e.target.value; bar(); };
+  $("#sp-photo").onchange = async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    try {
+      f.image = await shrinkImage(file);
+      $("#sp-photo-t").textContent = tr("✅ أُضيفت صورة الفاتورة", "✅ The bill's photo is added");
+    } catch (err) { toast(err.message, true); }
+  };
+  $("#sp-add").onclick = () => {
+    const left = team.filter((p) => !f.people.some((x) => x.id === p.id));
+    if (!left.length) return toast(tr("كل الفريق موجود", "Everyone is already in"));
+    const picked = new Set();
+    openSheet(`<p class="title">${tr("➕ مين أكل معكم؟", "➕ Who ate with you?")}</p>
+      ${left.map((p) => `<button type="button" class="radio" data-u="${p.id}"><i></i>${ava(p)}<span class="grow">${label(p.id)}</span></button>`).join("")}
+      <div class="sheet-foot"><button class="btn block" id="sp-pick">${tr("أضفهم", "Add them")}</button></div>`, (b) => {
+      b.querySelectorAll("[data-u]").forEach((el) => (el.onclick = () => {
+        const id = +el.dataset.u;
+        picked.has(id) ? picked.delete(id) : picked.add(id);
+        el.classList.toggle("on", picked.has(id));
+        haptic(6);
+      }));
+      $("#sp-pick", b).onclick = () => {
+        left.filter((p) => picked.has(p.id)).forEach((p) => f.people.push({ id: p.id, amount: "" }));
+        closeSheet();
+        people();
+        bar();
+      };
+    });
+  };
+  let saving = false;
+  async function submit() {
+    if (saving) return;
+    const typed = $("#sp-rest").value.trim();
+    const listed = restaurants.find((r) => r.name.trim().toLowerCase() === typed.toLowerCase());
+    const body = {
+      restaurant_id: listed ? listed.id : o && typed === o.restaurant ? o.restaurant_id : null, restaurant_name: typed,
+      date: $("#sp-date").value, payer_id: f.payer, mode: f.mode, total: f.total, delivery: f.del || "0", service: f.srv || "0",
+      people: f.people.map((p) => ({ user_id: p.id, amount: p.amount })), image: f.image || null,
+    };
+    saving = true;
+    try {
+      const { id } = await api(oid ? `/splits/${oid}` : "/splits", body);
+      toast(oid ? tr("✅ انحفظ التعديل", "✅ Changes saved") : tr("✅ انسجّلت القطة وانبعت لكل واحد نصيبه", "✅ Split recorded — everyone got their share"));
+      location.hash = `#/order/${id}`;
+    } catch (e) {
+      toast(e.message, true);
+    } finally {
+      saving = false;
+    }
+  }
+  showDay();
+  mode(f.mode);
+}
+
+/** A split's own page: who paid, everyone's share and what is still unpaid, the bill's photo. */
+function splitView(o) {
+  setTitle(`${o.restaurant} · ${tr("قطة", "Split")}`, true, true);
+  const gone = o.status === "deleted";
+  let html = `${storeHero(o.restaurant, restEmoji(o), "", o.restaurant_id)}
+    <div class="store-card ${logoOf(o.restaurant_id) ? "has-logo" : ""}">${storeLogo(o.restaurant, o.restaurant_id)}
+      <h2 class="ellipsis">${esc(o.restaurant)}</h2>
+      <div class="small muted" style="margin-top:4px">🧾 ${tr("قطة", "Split")} · ${dayOf(o.meal_on)}</div>
+      <a class="row small muted" style="margin-top:6px;color:inherit" href="#/u/${o.creator.id}">${ava(o.creator)} <span>${tr("دفعها", "Paid by")} <b style="color:var(--text)">${o.creator.id === S.me.id ? tr("أنت", "you") : esc(o.creator.name)}</b></span></a>
+      ${o.recorded_by.id !== o.creator.id ? `<div class="small muted" style="margin-top:4px">${tr(`سجّلها ${esc(o.recorded_by.name)}`, `Recorded by ${esc(o.recorded_by.name)}`)}</div>` : ""}
+      ${gone ? `<div class="order-state off">${tr("🗑 انحذفت القطة، وما عاد على أحد منها شيء", "🗑 This split was deleted — nobody owes anything for it")}</div>` : ""}
+      <div class="stats">
+        ${gone ? "" : `<div><b>${o.shares.length}</b><small>${tr("أكلوا", "Ate")}</small></div>`}
+        <div><b>${fee(o.delivery_fee)}</b><small>${tr("التوصيل", "Delivery")}</small></div>
+        <div><b>${fee(o.service_fee)}</b><small>${tr("الخدمة", "Service")}</small></div>
+      </div>
+    </div>`;
+  if (!gone) html += sharesCard(o);
+  if (o.receipt) html += `<button class="card row tap receipt-row" id="see-receipt"><span class="road-ic">🧾</span><span class="grow"><b>${tr("فاتورة المطعم", "The restaurant's bill")}</b><div class="small muted">${tr("الصورة اللي انرفعت مع القطة", "The photo added with the split")}</div></span><span class="chev">‹</span></button>`;
+  if (o.can_edit) html += `<div class="btns" style="margin-top:12px"><a class="btn soft" href="#/split/${o.id}">✏️ ${tr("عدّل", "Edit")}</a><button class="btn danger" id="sp-del">🗑 ${tr("احذف", "Delete")}</button></div>
+    <div class="hint" style="text-align:center">${tr("تقدر تعدّلها أو تحذفها لين أحد يحوّل للّي دفع.", "You can change or delete it until someone pays whoever paid.")}</div>`;
+  view.innerHTML = html;
+  const see = $("#see-receipt");
+  if (see) see.onclick = () => openSheet(`<p class="title">${tr("🧾 فاتورة المطعم", "🧾 The restaurant's bill")}</p><img class="receipt-img" data-av="${esc(o.receipt)}" alt="">`);
+  const del = $("#sp-del");
+  if (del) del.onclick = () => confirmSheet(tr("تحذف القطة؟ ما عاد ينحسب على أحد منها شيء، ويوصلهم إشعار.", "Delete the split? Nobody will owe anything for it, and they'll be told."),
+    tr("🗑 احذفها", "🗑 Delete it"), async () => {
+      try {
+        await api(`/splits/${o.id}`, {}, "DELETE");
+        closeSheet();
+        toast(tr("🗑 انحذفت القطة", "🗑 Split deleted"));
+        location.hash = "#/";
+      } catch (e) { toast(e.message, true); }
+    });
 }
 
 // ---------- vote ----------
@@ -3352,15 +3525,17 @@ function pastStatus(o) {
 }
 
 function pastCard(o) {
-  const d = new Date(o.at * 1000), off = o.status === "cancelled";
+  const split = o.kind === "split", off = o.status === "cancelled";
+  const d = split ? new Date(`${o.meal_on}T12:00:00+03:00`) : new Date(o.at * 1000);
   const c = o.collect, paid = c && c.total ? Math.round(100 * (c.total - c.unpaid) / c.total) : 0;
   return `<details class="po card ${off ? "off" : ""}" data-id="${o.id}" ${S.ui.pastOpen?.has(o.id) ? "open" : ""}>
     <summary class="po-head">
       <span class="po-cover" style="${coverOf(o.restaurant, o.restaurant_id)}">${coverEmo(o.restaurant_id, restEmoji(o))}</span>
       <span class="grow" style="min-width:0">
         <b class="ellipsis">${esc(o.restaurant)}</b>
-        <span class="po-sub">${weekdayFmt.format(d)} ${day(o.at)} · ${clock(o.at)}${o.platform ? ` · <i class="pdot" style="background:${PLAT[o.platform][0]}"></i>${esc(platOf(o))}` : ""}</span>
-        <span class="po-sub">${o.creator.id === S.me.id ? tr("👑 أنت المنظم", "👑 You organized") : tr(`المنظم ${esc(o.creator.name)}`, `Organizer: ${esc(o.creator.name)}`)}${o.people ? ` · 👥 ${o.people}` : ""}${o.shared ? tr(" · فاتورة مشتركة", " · Split bill") : ""}</span>
+        <span class="po-sub">${split ? `<span class="pill gray">${tr("🧾 قطة", "🧾 Split")}</span> ${weekdayFmt.format(d)} ${dateFmt.format(d)}` : `${weekdayFmt.format(d)} ${day(o.at)} · ${clock(o.at)}`}${o.platform && !split ? ` · <i class="pdot" style="background:${PLAT[o.platform][0]}"></i>${esc(platOf(o))}` : ""}</span>
+        <span class="po-sub">${split ? (o.creator.id === S.me.id ? tr("💳 أنت اللي دفعت", "💳 You paid") : tr(`دفعها ${esc(o.creator.name)}`, `Paid by ${esc(o.creator.name)}`))
+          : o.creator.id === S.me.id ? tr("👑 أنت المنظم", "👑 You organized") : tr(`المنظم ${esc(o.creator.name)}`, `Organizer: ${esc(o.creator.name)}`)}${o.people ? ` · 👥 ${o.people}` : ""}${o.shared ? tr(" · فاتورة مشتركة", " · Split bill") : ""}</span>
       </span>
       <span class="po-amt">${o.me ? `<b>${money(o.me.share)}</b><small>${tr("نصيبك", "Your share")}</small>` : off ? "" : `<b class="muted">${money(o.total)}</b><small>${tr("الإجمالي", "Total")}</small>`}${pastStatus(o)}</span>
     </summary>
@@ -3377,7 +3552,7 @@ function pastCard(o) {
         <div class="po-bar"><i style="width:${paid}%"></i></div>
         ${c.people.map((p) => `<div class="po-line"><span class="grow row" style="gap:8px">${ava(p.user)}${esc(p.user.name)}</span>
           ${p.unpaid ? `<span class="neg">${tr(`باقي ${money(p.unpaid)}`, `${money(p.unpaid)} left`)}</span>` : `<span class="pos">✅ ${money(p.share)}</span>`}</div>`).join("")}` : ""}`}
-      <a class="btn soft block" href="#/order/${o.id}" style="margin-top:12px">${tr(`افتح الطلب #${o.id} ‹`, `Open order #${o.id} ›`)}</a>
+      <a class="btn soft block" href="#/order/${o.id}" style="margin-top:12px">${split ? tr("افتح القطة ‹", "Open the split ›") : tr(`افتح الطلب #${o.id} ‹`, `Open order #${o.id} ›`)}</a>
     </div></details>`;
 }
 
