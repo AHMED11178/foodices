@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS variants(
     id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL REFERENCES items(id),
     name TEXT NOT NULL DEFAULT '', price INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 1);
 -- status: open -> locked (add-cutoff passed) -> closed (close time passed) -> finalized | cancelled
+-- A split (kind='split', a bill paid outside the app) is born finalized; taking it back makes it deleted.
 CREATE TABLE IF NOT EXISTS orders(
     id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL,
     restaurant_id INTEGER NOT NULL REFERENCES restaurants(id), creator_id INTEGER NOT NULL,
@@ -162,6 +163,11 @@ MIGRATIONS = [
     # build-your-own restaurants (see builder.py): the restaurant's config, and a built dish's picks on its line
     ("restaurants", "builder", "TEXT NOT NULL DEFAULT ''"),
     ("lines", "options", "TEXT NOT NULL DEFAULT ''"),
+    # splits: a bill paid outside the app. The creator is whoever paid; recorded_by typed it in; meal_on is
+    # the day they ate (YYYY-MM-DD)
+    ("orders", "kind", "TEXT NOT NULL DEFAULT ''"),
+    ("orders", "recorded_by", "INTEGER"),
+    ("orders", "meal_on", "TEXT NOT NULL DEFAULT ''"),
 ]
 # the English columns, which the app (in English) and scripts/import_english.py write
 EN_COLUMNS = {"restaurants": ("name_en", "category_en", "platform_label_en"),
@@ -234,6 +240,16 @@ def find_restaurant(name):
 
 def add_restaurant(name, uid):
     return _w("INSERT INTO restaurants(name, created_by, created_at) VALUES(?,?,?)", (name, uid, now()))
+
+
+def find_restaurant_any(name):
+    """By name, hidden ones too (a listed one first)."""
+    return _one("SELECT * FROM restaurants WHERE lower(name)=lower(?) ORDER BY active DESC, id LIMIT 1", (name,))
+
+
+def add_hidden_restaurant(name, uid):
+    """A restaurant only a split names: kept off the app's lists."""
+    return _w("INSERT INTO restaurants(name, created_by, created_at, active) VALUES(?,?,?,0)", (name, uid, now()))
 
 
 def set_shared(rid, shared):
@@ -373,7 +389,8 @@ def en_route_orders(chat_id, since):
 
 def latest_order(chat_id, since):
     """The newest order started since `since` that wasn't cancelled."""
-    return _one("SELECT * FROM orders WHERE chat_id=? AND status!='cancelled' AND created_at>=? ORDER BY id DESC LIMIT 1",
+    return _one("SELECT * FROM orders WHERE chat_id=? AND status!='cancelled' AND kind='' AND created_at>=? "
+                "ORDER BY id DESC LIMIT 1",
                 (chat_id, since))
 
 
@@ -562,6 +579,25 @@ def finalize_order(oid, shares):
                   [(oid, u, s["items"], s["delivery"], s["service"], s["total"]) for u, s in shares.items()])
     c.execute("UPDATE orders SET status='finalized', finalized_at=? WHERE id=?", (now(), oid))
     c.commit()
+
+
+def save_split(oid, chat_id, rid, payer, recorder, meal_on, delivery, service, bill_total, shares):
+    """A new split (oid None) or a changed one, born finalized, with its shares replaced. -> order id.
+    An edit keeps when it was first recorded, so payments made after that still count against it."""
+    c, t = conn(), now()
+    if oid is None:
+        oid = c.execute("INSERT INTO orders(chat_id, restaurant_id, creator_id, status, add_cutoff, close_at, delivery_fee, "
+                        "service_fee, bill_total, created_at, finalized_at, kind, recorded_by, meal_on) "
+                        "VALUES(?,?,?,'finalized',?,?,?,?,?,?,?,'split',?,?)",
+                        (chat_id, rid, payer, t, t, delivery, service, bill_total, t, t, recorder, meal_on)).lastrowid
+    else:
+        c.execute("UPDATE orders SET restaurant_id=?, creator_id=?, delivery_fee=?, service_fee=?, bill_total=?, meal_on=? "
+                  "WHERE id=? AND kind='split'", (rid, payer, delivery, service, bill_total, meal_on, oid))
+    c.execute("DELETE FROM shares WHERE order_id=?", (oid,))
+    c.executemany("INSERT INTO shares(order_id, user_id, items, delivery, service, total) VALUES(?,?,?,?,?,?)",
+                  [(oid, u, s["items"], s["delivery"], s["service"], s["total"]) for u, s in shares.items()])
+    c.commit()
+    return oid
 
 
 def get_shares(oid):

@@ -265,6 +265,10 @@ def order_detail(oid, uid):
     o = _order(oid)
     r = db.get_restaurant(o["restaurant_id"])
     d = order_summary(o, uid)
+    d["kind"] = o["kind"]
+    if o["kind"] == "split":
+        d.update(meal_on=o["meal_on"], recorded_by=user_json(o["recorded_by"]),
+                 mode="equal" if o["bill_total"] is not None else "each", can_edit=False)
     d.update(delivery_fee=o["delivery_fee"], service_fee=o["service_fee"], bill_total=o["bill_total"],
              restaurant_id=r["id"], is_creator=o["creator_id"] == uid, link=r["link"],
              fav_items=[f["ref_id"] for f in db.favorites(uid) if f["kind"] == "i"],
@@ -920,6 +924,115 @@ async def finalize(uid, oid):
                              both(lambda: f"نصيبك {app_money(s['total'])} — حوّله إلى {name(uid)}",
                                   lambda: f"Your share is {app_money(s['total'])} — send it to {name(uid)}"),
                              order_url(oid), users=[s["user_id"]])
+
+
+# ---------- splits: a bill paid outside the app ----------
+# Saved as an order born approved, owed to whoever paid (its creator), so balances, history, reminders and the
+# monthly summary treat it like any app order. Only shares are stored, no dishes.
+
+SPLIT_MAX_PEOPLE = 50
+SPLIT_DAYS_BACK = 365  # how old a bill can be when it's recorded
+
+
+def _split_user(v, error):
+    try:
+        u = int(v)
+    except (TypeError, ValueError):
+        u = None
+    if not u or not db.get_user(u):
+        raise Error(error)
+    return u
+
+
+def _split_place(rid, typed):
+    """-> (a listed restaurant's id, None) or (None, the typed name). Nothing is created here."""
+    if rid:
+        r = db.get_restaurant(int(rid)) if str(rid).isdigit() else None
+        if r and r["active"]:
+            return r["id"], None
+    typed = " ".join(str(typed or "").split())
+    if not typed:
+        raise Error(tr("❗ اختر مطعماً أو اكتب اسمه", "❗ Pick a restaurant or type its name"))
+    if len(typed) > 60:
+        raise Error(tr("❗ اسم المطعم طويل", "❗ The restaurant's name is too long"))
+    return None, typed
+
+
+def _meal_day(text):
+    try:
+        day = datetime.strptime(str(text or ""), "%Y-%m-%d").date()
+    except ValueError:
+        day = None
+    today = datetime.now(config.TZ).date()
+    if not day or day > today or (today - day).days > SPLIT_DAYS_BACK:
+        raise Error(tr("❗ اختر تاريخاً صحيحاً، مو في المستقبل", "❗ Pick a valid date, not in the future"))
+    return day.isoformat()
+
+
+def _split_people(d, payer):
+    """-> (mode, [(user, amount)]). In "equal" mode the amounts are None: the total is split."""
+    mode = "equal" if d.get("mode") == "equal" else "each"
+    people, seen = [], set()
+    for p in d.get("people") or []:
+        u = _split_user(p.get("user_id") if isinstance(p, dict) else None, tr("❗ شخص غير معروف", "❗ Unknown person"))
+        if u in seen:
+            raise Error(tr(f"❗ {name(u)} مكرر", f"❗ {name(u)} is listed twice"))
+        seen.add(u)
+        amount = None
+        if mode == "each":
+            amount = parse_amount(str(p.get("amount") or ""))
+            if not amount:
+                raise Error(tr(f"❗ اكتب مبلغ {name(u)}", f"❗ Enter {name(u)}'s amount"))
+        people.append((u, amount))
+    if len(people) > SPLIT_MAX_PEOPLE:
+        raise Error(tr(f"❗ أكثر شي {SPLIT_MAX_PEOPLE} شخص", f"❗ At most {SPLIT_MAX_PEOPLE} people"))
+    if not any(u != payer for u, _ in people):
+        raise Error(tr("❗ أضف شخصاً غير اللي دفع", "❗ Add someone other than who paid"))
+    return mode, people
+
+
+def _split_shares(mode, people, total, delivery, service):
+    """Fees are split equally, as in app orders."""
+    if mode == "equal":
+        return ledger.split_shared([u for u, _ in people], total, delivery, service)
+    return ledger.split_order([(u, amount, 1, 1) for u, amount in people], delivery, service)
+
+
+async def save_split(uid, d):
+    """Record a bill paid outside the app: each person's share lands on their balance, owed to whoever paid."""
+    payer = _split_user(d.get("payer_id"), tr("❗ اختر مين دفع", "❗ Pick who paid"))
+    rid, typed = _split_place(d.get("restaurant_id"), d.get("restaurant_name"))
+    meal_on = _meal_day(d.get("date"))
+    mode, people = _split_people(d, payer)
+    total = None
+    if mode == "equal":
+        total = parse_amount(str(d.get("total") or ""))
+        if not total:
+            raise Error(tr("❗ اكتب الإجمالي", "❗ Enter the total"))
+    delivery, service = _amount(d.get("delivery") or 0), _amount(d.get("service") or 0)
+    photo = _image_bytes(d["image"], JPEG) if d.get("image") else None
+    shares = _split_shares(mode, people, total, delivery, service)
+    if not rid:
+        r = db.find_restaurant_any(typed)
+        rid = r["id"] if r else db.add_hidden_restaurant(typed, uid)
+    oid = db.save_split(None, chat(), rid, payer, uid, meal_on, delivery, service, total, shares)
+    if photo:
+        _put(RECEIPTS / f"{oid}.jpg", photo)
+    r = db.get_restaurant(rid)
+    for u, s in shares.items():
+        if u in (uid, payer):
+            continue
+        await hub.notify(both(lambda: f"🧾 {name(uid)} سجّل قطة {rest_name(r)}", lambda: f"🧾 {name(uid)} split the {rest_name(r)} bill"),
+                         both(lambda: f"نصيبك {app_money(s['total'])} — حوّله إلى {name(payer)}",
+                              lambda: f"Your share is {app_money(s['total'])} — send it to {name(payer)}"),
+                         order_url(oid), users=[u])
+    if payer != uid:
+        owed = sum(s["total"] for u, s in shares.items() if u != payer)
+        await hub.notify(both(lambda: f"🧾 {name(uid)} سجّل قطة {rest_name(r)} دفعتها",
+                              lambda: f"🧾 {name(uid)} recorded the {rest_name(r)} bill you paid"),
+                         both(lambda: f"لك {app_money(owed)} عند الشباب", lambda: f"The others owe you {app_money(owed)}"),
+                         order_url(oid), users=[payer])
+    return oid
 
 
 # ---------- votes ----------
@@ -1632,6 +1745,7 @@ def past_orders(uid, limit=150):
                 "types": types_of(o, types), "platform": o["platform"], "platform_name": platform_name(o), "apps": apps(o),
                 "shared": bool(o["shared"]), "status": o["status"], "at": o["at"], "creator": user_json(o["creator_id"]),
                 "total": sum(sh.values()), "people": len(sh), "delivery": o["delivery_fee"], "service": o["service_fee"],
+                "kind": o["kind"], "meal_on": o["meal_on"],
                 "me": None, "collect": None}
         if done and uid in sh:
             item["me"] = {"share": sh[uid], "items": mine[o["id"]],

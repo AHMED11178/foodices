@@ -1221,5 +1221,116 @@ class WebTest(WebBase):
         self.assertIn("Grill B", [p[1] for p in self.raw_pushes if isinstance(p[1], tuple)][-1][1])
 
 
+class SplitTest(WebBase):
+    """A bill paid outside the app, split in it: each share lands on the balance like an app order."""
+
+    @staticmethod
+    def today(days=0):
+        from datetime import datetime, timedelta
+        return (datetime.now(config.TZ) + timedelta(days=days)).strftime("%Y-%m-%d")
+
+    async def split(self, uid=ORG, **kw):
+        body = {"restaurant_id": None, "restaurant_name": f"مطعم برا {next(SEQ)}", "date": self.today(),
+                "payer_id": ORG, "mode": "each", "delivery": "15", "service": "0", "total": "",
+                "people": [{"user_id": MEM, "amount": "32"}, {"user_id": OTHER, "amount": "28"},
+                           {"user_id": ORG, "amount": "25"}]}
+        body.update(kw)
+        return (await self.ok(uid, "/splits", body))["id"]
+
+    async def owes(self, debtor, creditor):
+        return next((x["amount"] for x in (await self.ok(debtor, "/money"))["owe"] if x["user"]["id"] == creditor), 0)
+
+    async def test_a_split_puts_each_share_on_the_balance(self):
+        mem, other, org = await self.owes(MEM, ORG), await self.owes(OTHER, ORG), await self.owes(ORG, ORG)
+        oid = await self.split()
+        self.assertEqual(await self.owes(MEM, ORG), mem + 3200 + 500)
+        self.assertEqual(await self.owes(OTHER, ORG), other + 2800 + 500)
+        self.assertEqual(await self.owes(ORG, ORG), org)  # the payer's own share is no debt
+        od = await self.ok(MEM, f"/orders/{oid}")
+        self.assertEqual((od["kind"], od["status"], od["meal_on"]), ("split", "finalized", self.today()))
+        self.assertEqual(od["recorded_by"]["id"], ORG)
+        self.assertEqual({s["user"]["id"]: s["total"] for s in od["shares"]}, {MEM: 3700, OTHER: 3300, ORG: 3000})
+        self.assertEqual((od["delivery_fee"], od["mode"]), (1500, "each"))
+        self.assertEqual((await self.ok(MEM, f"/orders/{oid}"))["can_edit"], False)
+
+    async def test_someone_else_paid_and_the_recorder_ate_too(self):
+        mem, other = await self.owes(MEM, ORG), await self.owes(OTHER, ORG)
+        self.pushes.clear()
+        oid = await self.split(MEM, payer_id=ORG, delivery="0",
+                               people=[{"user_id": MEM, "amount": "20"}, {"user_id": OTHER, "amount": "28"}])
+        self.assertEqual(await self.owes(MEM, ORG), mem + 2000)  # the recorder's own share is a debt to the payer
+        self.assertEqual(await self.owes(OTHER, ORG), other + 2800)
+        to = {u: (t, b) for uids, t, b in self.pushes for u in (uids or [])}
+        self.assertIn("نصيبك", to[OTHER][1])
+        self.assertIn("Omar Org", to[OTHER][1])
+        self.assertIn("دفعتها", to[ORG][0])
+        self.assertIn("48", to[ORG][1])  # the recorder's 20 + the other's 28
+        self.assertNotIn(MEM, to)
+        self.assertEqual((await self.ok(OTHER, f"/orders/{oid}"))["creator"]["id"], ORG)
+
+    async def test_equal_split_adds_up(self):
+        oid = await self.split(mode="equal", total="100", delivery="0")
+        shares = [s["total"] for s in (await self.ok(ORG, f"/orders/{oid}"))["shares"]]
+        self.assertEqual(sum(shares), 10000)
+        self.assertTrue(all(abs(s - 3333) <= 1 for s in shares), shares)
+        self.assertEqual((await self.ok(ORG, f"/orders/{oid}"))["mode"], "equal")
+
+    async def test_split_inputs_are_checked(self):
+        good = {"restaurant_id": None, "restaurant_name": "مطعم برا", "date": self.today(), "payer_id": ORG,
+                "mode": "each", "delivery": "0", "service": "0", "total": "",
+                "people": [{"user_id": MEM, "amount": "10"}]}
+        bad = lambda **kw: {**good, **kw}  # noqa: E731
+        await self.fails(ORG, "/splits", bad(restaurant_name=" "), "مطعم")
+        await self.fails(ORG, "/splits", bad(people=[{"user_id": MEM, "amount": "5"}, {"user_id": MEM, "amount": "6"}]), "مكرر")
+        await self.fails(ORG, "/splits", bad(people=[{"user_id": ORG, "amount": "5"}]), "غير اللي دفع")
+        await self.fails(ORG, "/splits", bad(people=[{"user_id": MEM, "amount": "0"}]), "مبلغ")
+        await self.fails(ORG, "/splits", bad(date=self.today(1)), "تاريخ")
+        await self.fails(ORG, "/splits", bad(date="2026-13-01"), "تاريخ")
+        await self.fails(ORG, "/splits", bad(date=self.today(-400)), "تاريخ")
+        await self.fails(ORG, "/splits", bad(payer_id=424242), "مين دفع")
+        await self.fails(ORG, "/splits", bad(people=[{"user_id": 424242, "amount": "5"}]), "غير معروف")
+        await self.fails(ORG, "/splits", bad(mode="equal", total="0"), "الإجمالي")
+        await self.fails(ORG, "/splits", bad(people=[]), "غير اللي دفع")
+        oid = await self.split(people=[{"user_id": MEM, "amount": "١٢٫٥"}], delivery="0")
+        self.assertEqual([s["total"] for s in (await self.ok(ORG, f"/orders/{oid}"))["shares"]], [1250])
+
+    async def test_typed_restaurant_names(self):
+        rid = await self.restaurant()
+        name = db.get_restaurant(rid)["name"]
+        oid = await self.split(restaurant_name=f"  {name.upper()} ")
+        self.assertEqual((await self.ok(ORG, f"/orders/{oid}"))["restaurant_id"], rid)
+        a = await self.ok(ORG, f"/orders/{await self.split(restaurant_name='Cafe Outside')}")
+        b = await self.ok(ORG, f"/orders/{await self.split(restaurant_name='cafe outside')}")
+        self.assertEqual(a["restaurant_id"], b["restaurant_id"])
+        self.assertEqual(a["restaurant"], "Cafe Outside")
+        listed = [r["id"] for r in (await self.ok(ORG, "/restaurants"))["restaurants"]]
+        self.assertIn(rid, listed)
+        self.assertNotIn(a["restaurant_id"], listed)
+        oid = await self.split(restaurant_id=rid, restaurant_name="")
+        self.assertEqual((await self.ok(ORG, f"/orders/{oid}"))["restaurant_id"], rid)
+
+    async def test_a_split_is_not_a_running_order(self):
+        oid = await self.split()
+        latest = await self.ok(MEM, "/latest")
+        self.assertTrue(latest is None or latest["id"] != oid)
+        self.assertNotIn(oid, [o["id"] for o in (await self.ok(MEM, "/home"))["orders"]])
+        past = next(o for o in (await self.ok(MEM, "/past"))["orders"] if o["id"] == oid)
+        self.assertEqual((past["kind"], past["meal_on"], past["me"]["share"]), ("split", self.today(), 3700))
+
+    async def test_split_photo(self):
+        saved = service.RECEIPTS
+        service.RECEIPTS = Path(tempfile.mkdtemp())
+        try:
+            jpeg = "data:image/jpeg;base64," + base64.b64encode(b"\xff\xd8\xff" + b"0" * 20).decode()
+            png = "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"0" * 20).decode()
+            await self.fails(ORG, "/splits", {"restaurant_name": "مطعم برا", "date": self.today(), "payer_id": ORG,
+                                              "mode": "each", "people": [{"user_id": MEM, "amount": "10"}], "image": png},
+                             "الصورة")
+            oid = await self.split(image=jpeg)
+            self.assertTrue((await self.ok(ORG, f"/orders/{oid}"))["receipt"])
+        finally:
+            service.RECEIPTS = saved
+
+
 if __name__ == "__main__":
     unittest.main()

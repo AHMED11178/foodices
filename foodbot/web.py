@@ -312,6 +312,12 @@ async def new_order(request):
     return ok({"id": oid})
 
 
+@routes.post("/api/splits")
+async def new_split(request):
+    """A bill paid outside the app. See service.save_split for the body."""
+    return ok({"id": await service.save_split(uid_of(request), await body(request))})
+
+
 @routes.get("/api/orders/{oid}")
 async def get_order(request):
     return ok(service.order_detail(int(request.match_info["oid"]), uid_of(request)))
