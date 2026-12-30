@@ -622,6 +622,15 @@ def confirmed_payments(chat_id):
         "SELECT payer_id, payee_id, amount FROM payments WHERE chat_id=? AND status='confirmed'", (chat_id,))]
 
 
+def payments_since(chat_id, payee, payers, since):
+    """How many transfers these people sent payee since then, waiting or confirmed."""
+    if not payers:
+        return 0
+    return _one("SELECT COUNT(*) FROM payments WHERE chat_id=? AND payee_id=? AND status IN ('pending','confirmed') "
+                f"AND created_at>=? AND payer_id IN ({','.join('?' * len(payers))})",
+                (chat_id, payee, since, *payers))[0]
+
+
 def pending_total(chat_id, payer, payee):
     row = _one("SELECT COALESCE(SUM(amount), 0) AS s FROM payments "
                "WHERE chat_id=? AND payer_id=? AND payee_id=? AND status='pending'", (chat_id, payer, payee))

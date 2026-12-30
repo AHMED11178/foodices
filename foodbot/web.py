@@ -318,6 +318,17 @@ async def new_split(request):
     return ok({"id": await service.save_split(uid_of(request), await body(request))})
 
 
+@routes.post(r"/api/splits/{oid:\d+}")
+async def edit_split(request):
+    return ok({"id": await service.save_split(uid_of(request), await body(request), int(request.match_info["oid"]))})
+
+
+@routes.delete(r"/api/splits/{oid:\d+}")
+async def delete_split(request):
+    await service.delete_split(uid_of(request), int(request.match_info["oid"]))
+    return ok()
+
+
 @routes.get("/api/orders/{oid}")
 async def get_order(request):
     return ok(service.order_detail(int(request.match_info["oid"]), uid_of(request)))

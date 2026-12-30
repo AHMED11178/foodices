@@ -268,7 +268,7 @@ def order_detail(oid, uid):
     d["kind"] = o["kind"]
     if o["kind"] == "split":
         d.update(meal_on=o["meal_on"], recorded_by=user_json(o["recorded_by"]),
-                 mode="equal" if o["bill_total"] is not None else "each", can_edit=False)
+                 mode="equal" if o["bill_total"] is not None else "each", can_edit=_split_can_edit(o, uid))
     d.update(delivery_fee=o["delivery_fee"], service_fee=o["service_fee"], bill_total=o["bill_total"],
              restaurant_id=r["id"], is_creator=o["creator_id"] == uid, link=r["link"],
              fav_items=[f["ref_id"] for f in db.favorites(uid) if f["kind"] == "i"],
@@ -945,10 +945,11 @@ def _split_user(v, error):
 
 
 def _split_place(rid, typed):
-    """-> (a listed restaurant's id, None) or (None, the typed name). Nothing is created here."""
+    """-> (a restaurant's id, None) or (None, the typed name). Nothing is created here. Any restaurant's id is
+    fine, hidden ones too: an edit sends back the one the split already names."""
     if rid:
         r = db.get_restaurant(int(rid)) if str(rid).isdigit() else None
-        if r and r["active"]:
+        if r:
             return r["id"], None
     typed = " ".join(str(typed or "").split())
     if not typed:
@@ -998,8 +999,80 @@ def _split_shares(mode, people, total, delivery, service):
     return ledger.split_order([(u, amount, 1, 1) for u, amount in people], delivery, service)
 
 
-async def save_split(uid, d):
-    """Record a bill paid outside the app: each person's share lands on their balance, owed to whoever paid."""
+def _split(oid):
+    o = _order(oid)
+    if o["kind"] != "split" or o["status"] != "finalized":
+        raise Error(tr("❗ هذي مو قطة، أو انحذفت", "❗ This isn't a split, or it was deleted"))
+    return o
+
+
+def _split_editable(o, uid):
+    """Who recorded it or who paid, until someone in it pays the payer: after that, a change would rewrite
+    what a transfer was for."""
+    if uid not in (o["creator_id"], o["recorded_by"]):
+        raise Error(tr("❗ بس اللي سجّلها أو اللي دفع يقدر يعدّلها", "❗ Only who recorded it or who paid can change it"))
+    payer = o["creator_id"]
+    people = [s["user_id"] for s in db.get_shares(o["id"]) if s["user_id"] != payer]
+    if db.payments_since(chat(), payer, people, o["finalized_at"]):
+        raise Error(tr(f"❗ فيه أحد حوّل لـ{name(payer)} بعد القطة، ما تقدر تعدّلها",
+                       f"❗ Someone has paid {name(payer)} since, so it can't be changed"))
+
+
+def _split_can_edit(o, uid):
+    if o["status"] != "finalized":
+        return False
+    try:
+        _split_editable(o, uid)
+        return True
+    except Error:
+        return False
+
+
+def _split_role(u, shares, payer):
+    """What a split means for u: ("owe", amount), ("owed", what the others owe), or None."""
+    if u == payer:
+        return "owed", sum(t for p, t in shares.items() if p != payer)
+    return ("owe", shares[u]) if u in shares else None
+
+
+async def _split_changed(oid, uid, r, old, old_payer, new, payer):
+    """Tell each person (but the one editing) whose part of it changed. old/new: {user: share total}."""
+    title = both(lambda: f"✏️ {name(uid)} عدّل قطة {rest_name(r)}", lambda: f"✏️ {name(uid)} changed the {rest_name(r)} bill")
+    for u in sorted(set(old) | set(new) | {old_payer, payer}):
+        before, after = _split_role(u, old, old_payer), _split_role(u, new, payer)
+        if u == uid or before == after:
+            continue
+        if after and after[0] == "owe":
+            body = both(lambda: f"نصيبك الحين {app_money(after[1])} — حوّله إلى {name(payer)}",
+                        lambda: f"Your share is now {app_money(after[1])} — send it to {name(payer)}")
+        elif after:
+            body = both(lambda: f"لك {app_money(after[1])} عند الشباب", lambda: f"The others owe you {app_money(after[1])}")
+        elif before[0] == "owe":
+            body = ("شالك منها، ما عليك شيء", "You were taken off it — you owe nothing")
+        else:
+            body = ("ما عاد لك منها شيء", "Nobody owes you for it now")
+        await hub.notify(title, body, order_url(oid), users=[u])
+
+
+async def delete_split(uid, oid):
+    o = _split(oid)
+    _split_editable(o, uid)
+    db.set_status(o["id"], "deleted")
+    r, payer = db.get_restaurant(o["restaurant_id"]), o["creator_id"]
+    people = {s["user_id"] for s in db.get_shares(o["id"])} | {payer}
+    for u in sorted(people - {uid}):
+        await hub.notify(both(lambda: f"🗑 {name(uid)} حذف قطة {rest_name(r)}", lambda: f"🗑 {name(uid)} deleted the {rest_name(r)} bill"),
+                         ("ما عاد لك منها شيء", "Nobody owes you for it now") if u == payer
+                         else ("ما عليك منها شيء", "You owe nothing for it"), order_url(o["id"]), users=[u])
+
+
+async def save_split(uid, d, oid=None):
+    """Record a bill paid outside the app (oid None), or change one: each person's share lands on their balance,
+    owed to whoever paid."""
+    old = None
+    if oid is not None:
+        old = _split(oid)
+        _split_editable(old, uid)
     payer = _split_user(d.get("payer_id"), tr("❗ اختر مين دفع", "❗ Pick who paid"))
     rid, typed = _split_place(d.get("restaurant_id"), d.get("restaurant_name"))
     meal_on = _meal_day(d.get("date"))
@@ -1015,10 +1088,14 @@ async def save_split(uid, d):
     if not rid:
         r = db.find_restaurant_any(typed)
         rid = r["id"] if r else db.add_hidden_restaurant(typed, uid)
-    oid = db.save_split(None, chat(), rid, payer, uid, meal_on, delivery, service, total, shares)
+    old_shares = {s["user_id"]: s["total"] for s in db.get_shares(oid)} if old else {}
+    oid = db.save_split(oid, chat(), rid, payer, old["recorded_by"] if old else uid, meal_on, delivery, service, total, shares)
     if photo:
         _put(RECEIPTS / f"{oid}.jpg", photo)
     r = db.get_restaurant(rid)
+    if old:
+        await _split_changed(oid, uid, r, old_shares, old["creator_id"], {u: s["total"] for u, s in shares.items()}, payer)
+        return oid
     for u, s in shares.items():
         if u in (uid, payer):
             continue

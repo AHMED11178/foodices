@@ -1331,6 +1331,81 @@ class SplitTest(WebBase):
         finally:
             service.RECEIPTS = saved
 
+    # ---------- edit and delete ----------
+
+    @staticmethod
+    def body_of(od, people, payer=ORG):
+        return {"restaurant_id": od["restaurant_id"], "restaurant_name": "", "date": od["meal_on"], "payer_id": payer,
+                "mode": "each", "delivery": str(od["delivery_fee"] / 100), "service": "0", "total": "",
+                "people": [{"user_id": u, "amount": a} for u, a in people]}
+
+    def pushed_to(self):
+        return {u: (t, b) for uids, t, b in self.pushes for u in (uids or [])}
+
+    async def test_edit_a_split_moves_the_balance(self):
+        other_before = await self.owes(OTHER, ORG)
+        oid = await self.split()
+        mem = await self.owes(MEM, ORG)
+        od = await self.ok(ORG, f"/orders/{oid}")
+        self.assertTrue(od["can_edit"])
+        self.pushes.clear()
+        body = self.body_of(od, [(MEM, "40"), (OTHER, "28"), (ORG, "25")])
+        self.assertEqual((await self.ok(ORG, f"/splits/{oid}", body))["id"], oid)
+        self.assertEqual(await self.owes(MEM, ORG), mem + 800)
+        to = self.pushed_to()
+        self.assertIn("عدّل", to[MEM][0])
+        self.assertIn("45", to[MEM][1])  # 40 + 5 of the delivery
+        self.assertNotIn(OTHER, to)  # their share didn't change
+        self.assertNotIn(ORG, to)  # the one editing
+        self.pushes.clear()
+        await self.ok(ORG, f"/splits/{oid}", self.body_of(od, [(MEM, "40"), (ORG, "25")]))
+        self.assertEqual(await self.owes(OTHER, ORG), other_before)
+        self.assertIn("شالك", self.pushed_to()[OTHER][1])
+        self.assertEqual([s["user"]["id"] for s in (await self.ok(ORG, f"/orders/{oid}"))["shares"]], [MEM, ORG])
+
+    async def test_delete_a_split(self):
+        mem, other = await self.owes(MEM, ORG), await self.owes(OTHER, ORG)
+        oid = await self.split()
+        self.pushes.clear()
+        await self.ok(ORG, f"/splits/{oid}", {}, method="DELETE")
+        self.assertEqual((await self.owes(MEM, ORG), await self.owes(OTHER, ORG)), (mem, other))
+        self.assertNotIn(oid, [o["id"] for o in (await self.ok(MEM, "/past"))["orders"]])
+        od = await self.ok(MEM, f"/orders/{oid}")
+        self.assertEqual((od["status"], od["can_edit"]), ("deleted", False))
+        to = self.pushed_to()
+        self.assertIn("حذف", to[MEM][0])
+        self.assertIn("حذف", to[OTHER][0])
+        self.assertNotIn(ORG, to)
+        self.assertFalse((await self.call(ORG, f"/splits/{oid}", {}, method="DELETE"))["ok"])
+        await self.fails(ORG, f"/splits/{oid}", self.body_of(od, [(MEM, "10")]))
+
+    async def test_only_recorder_or_payer_and_not_after_a_payment(self):
+        oid = await self.split(MEM, payer_id=ORG, delivery="0",
+                               people=[{"user_id": MEM, "amount": "20"}, {"user_id": OTHER, "amount": "28"}])
+        od = await self.ok(ORG, f"/orders/{oid}")
+        body = self.body_of(od, [(MEM, "20"), (OTHER, "30")])
+        await self.fails(OTHER, f"/splits/{oid}", body, "سجّل")
+        self.assertFalse((await self.ok(OTHER, f"/orders/{oid}"))["can_edit"])
+        self.assertTrue((await self.ok(MEM, f"/orders/{oid}"))["can_edit"])
+        await self.ok(MEM, f"/splits/{oid}", body)
+        self.assertEqual((await self.ok(ORG, f"/orders/{oid}"))["recorded_by"]["id"], MEM)  # an edit keeps who recorded it
+        await self.ok(ORG, f"/splits/{oid}", body)
+        await self.ok(OTHER, "/pay", {"to": ORG, "amount": "5", "method": "cash"})
+        await self.fails(MEM, f"/splits/{oid}", body, "حوّل")
+        j = await self.call(ORG, f"/splits/{oid}", {}, method="DELETE")
+        self.assertFalse(j["ok"])
+        self.assertIn("حوّل", j["error"])
+        self.assertFalse((await self.ok(ORG, f"/orders/{oid}"))["can_edit"])
+
+    async def test_an_app_order_is_not_a_split(self):
+        oid = await self.order(await self.restaurant())
+        od = await self.ok(ORG, f"/orders/{oid}")
+        self.assertEqual(od["kind"], "")
+        await self.fails(ORG, f"/splits/{oid}", {"restaurant_name": "x", "date": self.today(), "payer_id": ORG,
+                                                 "mode": "each", "people": [{"user_id": MEM, "amount": "10"}]})
+        self.assertFalse((await self.call(ORG, f"/splits/{oid}", {}, method="DELETE"))["ok"])
+        self.assertEqual((await self.ok(ORG, f"/orders/{oid}"))["status"], "open")
+
 
 if __name__ == "__main__":
     unittest.main()
