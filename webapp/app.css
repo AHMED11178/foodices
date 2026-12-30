@@ -926,6 +926,23 @@ html.sheet-open body { overflow: clip; }  /* clip, not hidden: the page's sticky
 .split-page .sp-mode { margin: 10px 0 4px; }
 .split-page .line .sp-amt { min-height: 40px; text-align: center; flex: none; }
 .split-page .line .icon-btn { width: 34px; height: 34px; flex: none; }
+/* "when did you eat?": the last four days as tiles, then one that opens the phone's date picker */
+.split-page .sp-days { display: grid; grid-template-columns: repeat(5, 1fr); gap: 7px; }
+.split-page .sp-day {
+  position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
+  min-height: 76px; padding: 8px 2px; border: 1.5px solid transparent; border-radius: 16px; overflow: hidden;
+  background: var(--fill); color: var(--text); font: inherit; cursor: pointer;
+  transition: transform .12s ease, background-color .15s, box-shadow .15s;
+}
+.split-page .sp-day:active { transform: scale(.95); }
+.split-page .sp-day-in { display: contents; }
+.split-page .sp-day small { font-size: 11.5px; font-weight: 600; color: var(--muted); white-space: nowrap; }
+.split-page .sp-day b { font-size: 22px; font-weight: 800; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.split-page .sp-day .emo { font-size: 22px; line-height: 1.2; }
+.split-page .sp-day.more { background: var(--card); border: 1.5px dashed var(--line); }
+.split-page .sp-day.on { background: var(--brand-fill); border: 1.5px solid var(--brand-fill); color: var(--on-brand); box-shadow: 0 6px 16px color-mix(in srgb, var(--brand) 28%, transparent); }
+.split-page .sp-day.on small { color: color-mix(in srgb, var(--on-brand) 82%, transparent); }
+.split-page .sp-day input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; -webkit-appearance: none; appearance: none; }
 
 /* the order bar: the latest order, above the tabs on every page */
 #dock {

@@ -2466,6 +2466,11 @@ async function pageNew(preset) {
 const isoDay = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Riyadh" });  // 2026-12-30
 const longDay = new Intl.DateTimeFormat(tr("ar-SA-u-ca-gregory-nu-latn", "en-GB"), { timeZone: "Asia/Riyadh", weekday: "long", day: "numeric", month: "long" });
 const dayOf = (iso) => longDay.format(new Date(`${iso}T12:00:00+03:00`));
+const dayParts = (iso) => {
+  const d = new Date(`${iso}T12:00:00+03:00`);
+  const f = (o) => new Intl.DateTimeFormat(tr("ar-SA-u-ca-gregory-nu-latn", "en-GB"), { timeZone: "Asia/Riyadh", ...o }).format(d);
+  return { wd: f({ weekday: "short" }), n: f({ day: "numeric" }), m: f({ month: "short" }) };
+};
 
 /** A bill paid outside the app (by phone, at the restaurant) split in it: each share lands on the balance like an
  *  app order, owed to whoever paid. A new one starts with me in it, since whoever records it usually ate too. */
@@ -2476,7 +2481,10 @@ async function pageSplit(oid) {
     api("/restaurants"), oid ? api(`/orders/${oid}`) : null]);
   // deleted, paid towards since, or not a split at all (Back after deleting it, an old link): show it instead
   if (o && (o.kind !== "split" || !o.can_edit)) return location.replace(`#/order/${oid}`);
-  const today = isoDay.format(new Date());
+  // most bills get recorded the same day or soon after: the last four days are one tap, anything older opens the
+  // phone's own date picker (the server takes up to a year back)
+  const recent = [0, 1, 2, 3].map((i) => isoDay.format(new Date(Date.now() - i * 864e5)));
+  const today = recent[0], oldest = isoDay.format(new Date(Date.now() - 365 * 864e5));
   const f = o ? {
     name: o.restaurant, date: o.meal_on, payer: o.creator.id, mode: o.mode,
     people: o.shares.map((s) => ({ id: s.user.id, amount: o.mode === "each" ? amount(s.items) : "" })),
@@ -2490,8 +2498,9 @@ async function pageSplit(oid) {
       <input class="input" id="sp-rest" list="sp-rests" autocomplete="off" value="${esc(f.name)}" placeholder="${tr("اختر من القائمة أو اكتب اسمه", "Pick one or type its name")}">
       <datalist id="sp-rests">${restaurants.map((r) => `<option value="${esc(r.name)}"></option>`).join("")}</datalist>
       <label class="field">📅 ${tr("متى أكلتوا؟", "When did you eat?")}</label>
-      <input class="input num" type="date" id="sp-date" max="${today}" value="${f.date}">
-      <div class="hint" id="sp-day"></div>
+      <div class="sp-days">${recent.map((iso) => `<button type="button" class="sp-day" data-day="${iso}"><span class="sp-day-in"></span></button>`).join("")}
+        <label class="sp-day more" id="sp-more"><span class="sp-day-in"></span>
+          <input type="date" id="sp-date" min="${oldest}" max="${today}" aria-label="${tr("اختر يوم أقدم", "Pick an earlier day")}"></label></div>
       <label class="field">💳 ${tr("مين دفع للمطعم؟", "Who paid the restaurant?")}</label>
       <select class="input" id="sp-payer">${team.map((p) => `<option value="${p.id}" ${p.id === f.payer ? "selected" : ""}>${label(p.id)}</option>`).join("")}</select>
       <div class="hint">${tr("الفلوس ترجع له، ونصيبه هو ما ينحسب عليه دين.", "The money goes back to them; their own share is no debt.")}</div>
@@ -2536,9 +2545,23 @@ async function pageSplit(oid) {
     people();
     bar();
   };
-  const showDay = () => ($("#sp-day").textContent = $("#sp-date").value ? dayOf($("#sp-date").value) : "");
+  const tile = (iso, top) => { const p = dayParts(iso); return `<small>${top || p.wd}</small><b>${p.n}</b><small>${p.m}</small>`; };
+  // repaints in place: the date input stays in the page, or the phone's picker would close under the finger
+  const days = () => {
+    const older = !recent.includes(f.date);
+    view.querySelectorAll("[data-day]").forEach((b, i) => {
+      b.classList.toggle("on", b.dataset.day === f.date);
+      b.firstChild.innerHTML = tile(b.dataset.day, [tr("اليوم", "Today"), tr("أمس", "Yesterday")][i]);
+    });
+    $("#sp-more").classList.toggle("on", older);
+    $("#sp-more .sp-day-in").innerHTML = older ? tile(f.date) : `<span class="emo">📅</span><small>${tr("يوم أقدم", "Earlier")}</small>`;
+    $("#sp-date").value = older ? f.date : "";
+  };
+  view.querySelectorAll("[data-day]").forEach((b) => (b.onclick = () => { f.date = b.dataset.day; haptic(6); days(); }));
+  $("#sp-date").onchange = (e) => { if (e.target.value) { f.date = e.target.value; haptic(6); days(); } };
+  // phones open the picker on a tap; a computer's mouse only opens it from the tiny calendar icon
+  $("#sp-date").onclick = (e) => { if (matchMedia("(pointer: fine)").matches) try { e.target.showPicker(); } catch (_) { /* old browser */ } };
   $("#sp-mode").querySelectorAll("button").forEach((b) => (b.onclick = () => { mode(b.dataset.mode); haptic(6); }));
-  $("#sp-date").onchange = showDay;
   $("#sp-payer").onchange = (e) => { f.payer = +e.target.value; people(); };
   $("#sp-total").oninput = (e) => { f.total = e.target.value; if (f.mode === "equal") people(); bar(); };
   $("#sp-del").oninput = (e) => { f.del = e.target.value; bar(); };
@@ -2579,7 +2602,7 @@ async function pageSplit(oid) {
     const listed = restaurants.find((r) => r.name.trim().toLowerCase() === typed.toLowerCase());
     const body = {
       restaurant_id: listed ? listed.id : o && typed === o.restaurant ? o.restaurant_id : null, restaurant_name: typed,
-      date: $("#sp-date").value, payer_id: f.payer, mode: f.mode, total: f.total, delivery: f.del || "0", service: f.srv || "0",
+      date: f.date, payer_id: f.payer, mode: f.mode, total: f.total, delivery: f.del || "0", service: f.srv || "0",
       people: f.people.map((p) => ({ user_id: p.id, amount: p.amount })), image: f.image || null,
     };
     saving = true;
@@ -2593,7 +2616,7 @@ async function pageSplit(oid) {
       saving = false;
     }
   }
-  showDay();
+  days();
   mode(f.mode);
 }
 

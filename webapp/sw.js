@@ -1,8 +1,8 @@
 /* Service worker: keeps the app shell available offline and shows push notifications. */
-const CACHE = "foodices-v90";
+const CACHE = "foodices-v91";
 // ngrok's free plan shows a warning page to browsers unless this header is sent
 const SKIP = { "ngrok-skip-browser-warning": "1" };
-const SHELL = ["/app.js?v=87", "/app.css?v=87", "/bowl.js?v=2", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-180.png"];
+const SHELL = ["/app.js?v=88", "/app.css?v=88", "/bowl.js?v=2", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-180.png"];
 
 /** Is this page really the app? Another program answering on our address must never be saved as the shell. */
 const isApp = (html) => html.includes("/app.js?v=");
