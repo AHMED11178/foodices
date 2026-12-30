@@ -640,10 +640,17 @@ async def nudge_unconfirmed(uid, oid):
     return {"sent": len(waiting)}
 
 
+def _not_split(o):
+    """A split (a bill already paid outside the app) is never ordered, delivered or cancelled like an app order."""
+    if o["kind"] == "split":
+        raise Error(tr("❗ هذي قطة، مو طلب من المطعم", "❗ This is a split, not an order from the restaurant"))
+
+
 async def mark_ordered(uid, oid, minutes):
     """The organizer ordered from the restaurant: tell everyone in the order when to expect the food.
     Calling it again just moves the arrival time."""
     o = _order(oid)
+    _not_split(o)
     _creator(o, uid)
     if o["status"] == "open":
         raise Error(tr("⛔ أغلق الإضافة أولاً، بعدها اطلب من المطعم", "⛔ Close adding first, then order from the restaurant"))
@@ -668,6 +675,7 @@ async def mark_ordered(uid, oid, minutes):
 
 async def mark_arrived(uid, oid):
     o = _order(oid)
+    _not_split(o)
     _creator(o, uid)
     if o["status"] == "open":
         raise Error(tr("⛔ أغلق الإضافة أولاً", "⛔ Close adding first"))
@@ -688,6 +696,7 @@ async def mark_arrived(uid, oid):
 
 async def cancel_order(uid, oid):
     o = _order(oid)
+    _not_split(o)
     _creator(o, uid)
     if o["status"] in ("finalized", "cancelled"):
         raise Error(tr("لا يمكن إلغاء هذا الطلب", "This order can't be cancelled"))
@@ -1029,10 +1038,11 @@ def _split_can_edit(o, uid):
 
 
 def _split_role(u, shares, payer):
-    """What a split means for u: ("owe", amount), ("owed", what the others owe), or None."""
+    """What a split means for u: ("owe", amount, to whom), ("owed", what the others owe), or None.
+    Who is owed is part of it: a new payer with the same amounts still moves everyone's debt."""
     if u == payer:
         return "owed", sum(t for p, t in shares.items() if p != payer)
-    return ("owe", shares[u]) if u in shares else None
+    return ("owe", shares[u], payer) if u in shares else None
 
 
 async def _split_changed(oid, uid, r, old, old_payer, new, payer):

@@ -2474,6 +2474,8 @@ async function pageSplit(oid) {
   const [team, { restaurants }, o] = await Promise.all([
     S.data.team || api("/team").then((t) => (S.data.team = t)).catch(() => []),
     api("/restaurants"), oid ? api(`/orders/${oid}`) : null]);
+  // deleted, paid towards since, or not a split at all (Back after deleting it, an old link): show it instead
+  if (o && (o.kind !== "split" || !o.can_edit)) return location.replace(`#/order/${oid}`);
   const today = isoDay.format(new Date());
   const f = o ? {
     name: o.restaurant, date: o.meal_on, payer: o.creator.id, mode: o.mode,

@@ -1397,6 +1397,28 @@ class SplitTest(WebBase):
         self.assertIn("حوّل", j["error"])
         self.assertFalse((await self.ok(ORG, f"/orders/{oid}"))["can_edit"])
 
+    async def test_changing_who_paid_tells_everyone_who_now_gets_the_money(self):
+        oid = await self.split()
+        od = await self.ok(ORG, f"/orders/{oid}")
+        self.pushes.clear()
+        await self.ok(ORG, f"/splits/{oid}", self.body_of(od, [(MEM, "32"), (OTHER, "28"), (ORG, "25")], payer=OTHER))
+        to = self.pushed_to()
+        self.assertIn("Sami Other", to[MEM][1])  # the same amount, but now owed to someone else
+        self.assertIn("لك", to[OTHER][1])
+        self.assertEqual((await self.ok(MEM, f"/orders/{oid}"))["creator"]["id"], OTHER)
+        # the database is shared between tests, and others count on MEM owing ORG only
+        await self.ok(ORG, f"/splits/{oid}", {}, method="DELETE")
+
+    async def test_a_split_never_becomes_a_running_order(self):
+        oid = await self.split()
+        await self.fails(ORG, f"/orders/{oid}/ordered", {"minutes": 30}, "قطة")
+        await self.fails(ORG, f"/orders/{oid}/arrived", {}, "قطة")
+        latest = await self.ok(MEM, "/latest")
+        self.assertTrue(latest is None or latest["id"] != oid)
+        await self.ok(ORG, f"/splits/{oid}", {}, method="DELETE")
+        await self.fails(ORG, f"/orders/{oid}/cancel", {}, "قطة")  # a deleted split stays out of the history
+        self.assertNotIn(oid, [o["id"] for o in (await self.ok(MEM, "/past"))["orders"]])
+
     async def test_an_app_order_is_not_a_split(self):
         oid = await self.order(await self.restaurant())
         od = await self.ok(ORG, f"/orders/{oid}")
