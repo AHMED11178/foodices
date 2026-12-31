@@ -1,0 +1,42 @@
+{
+ "//": "A made-up second builder for the same restaurant (scripts/set_builder.py takes several files). Sections are any keys, in this order. free: how many of a section the price includes (the priciest ones picked). max_each: the most of one item (1 = each once). draw: rice, leaves, pieces or sauce (defaults: base rice, dressing sauce, the rest pieces).",
+ "kind": "bowl",
+ "id": "salad",
+ "name": ["اصنع السلطة بنفسك", "Build Your Own Salad"],
+ "noun": ["سلطة", "salad"],
+ "emoji": "🥗",
+ "includes": ["أساس وإضافتين وإضافة فاخرة وجارنش وصلصة", "a base, 2 add-ons, a premium add-on, a garnish and a sauce"],
+ "price": 18,
+ "discount": 10,
+ "vat": 15,
+ "sample": {"base": ["romaine"], "addon": ["cucumber", "tomato"], "dressing": ["lemon"]},
+ "sections": [
+  {"key": "base", "name": ["الأساس", "Base"], "min": 1, "max": 2, "free": 0, "max_each": 1, "draw": "leaves", "items": [
+   {"id": "romaine", "name": ["خس روماني", "Romaine"], "price": 0},
+   {"id": "rocca", "name": ["جرجير", "Rocca"], "price": 0, "look": "arugula"},
+   {"id": "kale", "name": ["كيل", "Kale"], "price": 5}
+  ]},
+  {"key": "protein", "name": ["البروتين", "Protein"], "min": 0, "max": 2, "free": 0, "items": [
+   {"id": "chicken", "name": ["دجاج مشوي", "Grilled Chicken"], "price": 7, "look": "gchicken"},
+   {"id": "salmon", "name": ["سلمون", "Salmon"], "price": 15}
+  ]},
+  {"key": "addon", "name": ["الإضافات", "Add-ons"], "min": 0, "max": 3, "free": 2, "items": [
+   {"id": "cucumber", "name": ["خيار", "Cucumber"], "price": 2},
+   {"id": "tomato", "name": ["طماطم", "Tomatoes"], "price": 2},
+   {"id": "beet", "name": ["شمندر", "Beetroot"], "price": 2},
+   {"id": "corn", "name": ["ذرة", "Corn"], "price": 3}
+  ]},
+  {"key": "premium", "name": ["إضافات فاخرة", "Premium add-ons"], "min": 0, "max": 0, "free": 1, "items": [
+   {"id": "feta", "name": ["جبنة فيتا", "Feta"], "price": 2},
+   {"id": "avocado", "name": ["أفوكادو", "Avocado"], "price": 3}
+  ]},
+  {"key": "garnish", "name": ["الجارنش", "Garnish"], "min": 0, "max": 2, "free": 1, "items": [
+   {"id": "walnut", "name": ["جوز", "Walnuts"], "price": 2},
+   {"id": "sumac", "name": ["سماق", "Sumac"], "price": 1}
+  ]},
+  {"key": "dressing", "name": ["الصلصات", "Sauces"], "min": 0, "max": 2, "free": 1, "items": [
+   {"id": "lemon", "name": ["ليمون وزيت زيتون", "Lemon & Olive Oil"], "price": 2, "look": "lemontahini"},
+   {"id": "ranch", "name": ["رانش", "Ranch"], "price": 2}
+  ]}
+ ]
+}

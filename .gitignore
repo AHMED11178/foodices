@@ -32,6 +32,7 @@ webapp/cuisines/
 menus/*
 !menus/example.txt
 !menus/example-bowl.json
+!menus/example-salad.json
 
 # Private add-on: bringing restaurants in from HungerStation (see foodbot/importer.py)
 *hungerstation*

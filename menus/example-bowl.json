@@ -2,6 +2,8 @@
  "//": "A made-up bowl builder config for scripts/set_builder.py (and the tests). Prices are in SAR; names are [Arabic, English]. 'look' picks the drawing in webapp/bowl.js (it defaults to the id).",
  "kind": "bowl",
  "name": ["اصنع البول بنفسك", "Build Your Own Bowl"],
+ "emoji": "🍚",
+ "includes": ["رز وصوص وإضافتين", "a base, a sauce and 2 add-ons"],
  "price": 20,
  "discount": 10,
  "vat": 15,
@@ -24,7 +26,7 @@
    {"id": "avocado", "name": ["أفوكادو", "Avocado"], "price": 4, "premium": true},
    {"id": "feta", "name": ["جبنة فيتا", "Feta"], "price": 2, "premium": true}
   ]},
-  {"key": "dressing", "name": ["الصوص", "Dressing"], "min": 0, "max": 2, "included": 1, "items": [
+  {"key": "dressing", "name": ["الصوص", "Sauce"], "min": 0, "max": 2, "included": 1, "items": [
    {"id": "tahini", "name": ["طحينة", "Tahini"], "price": 2},
    {"id": "ranch", "name": ["رانش", "Ranch"], "price": 2}
   ]}
