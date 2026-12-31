@@ -1,5 +1,7 @@
-/* The build-your-own bowl: an illustrated bowl that fills as you pick, for restaurants with a builder
-   (see foodbot/builder.py). Loaded on demand by app.js (pageBowl), which owns the page, the picker and the prices.
+/* The build-your-own dish (a bowl, a salad...): an illustrated bowl that fills as you pick, for restaurants with
+   builders (see foodbot/builder.py). Loaded on demand by app.js (pageBowl), which owns the page, the picker and the
+   prices. Each section's "draw" says how its picks show: rice (a layer at the bottom), leaves (greens dropped as a
+   bed), pieces (dropped on top) or sauce (drizzled, or in a cup on the side).
 
    The drawing and animation come from the "Create your own bowl" artifact, with its author's permission.
    Its icons are from Lucide (ISC license). Each ingredient's config "look" picks one of the drawing presets below
@@ -10,30 +12,30 @@ const TAU = Math.PI * 2;
 const rng=a=>()=>{a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296};
 const hash=s=>{let h=2166136261;for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619)}return h>>>0};
 
-/** Price of a bowl, the same rules as foodbot/builder.py (the server's price is the one that counts). Each one of
-    an ingredient (s.qty) counts as a pick. -> {total, pay, off, costs: {id: what all of it adds},
-    used: included regular add-ons used, extra: regular add-ons past them} */
+/** How many of a section the price includes (configs from before sections had their own count: free_addons). */
+const freeOf = (cfg, sec) => sec.free ?? (sec.key === "addon" ? cfg.free_addons : sec.included) ?? 0;
+/** How a section is drawn: rice, leaves, pieces or sauce. */
+const drawOf = (sec) => sec.draw || (sec.key === "base" ? "rice" : sec.key === "dressing" ? "sauce" : "pieces");
+
+/** Price of a dish, the same rules as foodbot/builder.py (the server's price is the one that counts). Each one of
+    an item (s.qty) counts as a pick; a section's free ones go to the priciest non-premium ones picked.
+    -> {total, pay, off, costs: {id: what all of it adds}, sec: {key: {free, used, extra}}} */
 function quote(cfg, s) {
   const items = {};
   cfg.sections.forEach((sec) => sec.items.forEach((it) => (items[it.id] = it)));
-  const costs = {}, qty = s.qty || {};
-  let used = 0, extra = 0;
+  const costs = {}, qty = s.qty || {}, secs = {};
   for (const sec of cfg.sections) {
-    const ids = s[sec.key] || [];
-    const units = ids.flatMap((id) => Array(qty[id] || 1).fill(id));  // each one of an ingredient, in pick order
+    const ids = s[sec.key] || [], n = freeOf(cfg, sec);
+    const units = ids.flatMap((id) => Array(qty[id] || 1).fill(id));  // each one of an item, in pick order
     ids.forEach((id) => (costs[id] = 0));
-    let free;
-    if (sec.key === "addon") {
-      const regular = units.map((id, n) => n).filter((n) => !items[units[n]].premium);
-      free = new Set(regular.sort((a, b) => items[units[b]].price - items[units[a]].price || a - b).slice(0, cfg.free_addons));
-      used = Math.min(cfg.free_addons, regular.length);
-      extra = Math.max(0, regular.length - cfg.free_addons);
-    } else free = new Set(units.map((id, n) => n).slice(0, sec.included));
-    units.forEach((id, n) => { if (!free.has(n)) costs[id] += items[id].price; });
+    const can = units.map((id, i) => i).filter((i) => !items[units[i]].premium);
+    const free = new Set(can.sort((a, b) => items[units[b]].price - items[units[a]].price || a - b).slice(0, n));
+    secs[sec.key] = { free: n, used: Math.min(n, can.length), extra: Math.max(0, can.length - n) };
+    units.forEach((id, i) => { if (!free.has(i)) costs[id] += items[id].price; });
   }
   const total = cfg.price + Object.values(costs).reduce((a, b) => a + b, 0);
   const pay = Math.round((total * (100 - cfg.discount)) / 100);
-  return { total, pay, off: total - pay, costs, used, extra };
+  return { total, pay, off: total - pay, costs, sec: secs };
 }
 
 /** The bowl scene on opts.canvas inside opts.stage. opts: {canvas, stage, top, tag: {box, text, side, remove},
@@ -46,8 +48,20 @@ const RM = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const TXT = opts.text;
 const FONT = getComputedStyle(document.body).fontFamily || "system-ui, sans-serif";
 const IT = {};
-opts.cfg.sections.forEach((sec) => sec.items.forEach((it) => (IT[it.id] = { id: it.id, name: it.name, sec: sec.key, price: it.price, prem: it.premium, look: it.look })));
-const S = { base: [], protein: [], addon: [], dressing: [], side: false, qty: {} };
+opts.cfg.sections.forEach((sec) => sec.items.forEach((it) => (IT[it.id] = { id: it.id, name: it.name, sec: sec.key, draw: drawOf(sec), price: it.price, prem: it.premium, look: it.look })));
+/* What is in the bowl: base = rice picks, pieces = leaves and pieces (in section order), dressing = sauce picks */
+const S = { base: [], pieces: [], dressing: [], side: false, qty: {} };
+/** A dish's picks (by section key) -> {base, pieces, leaves, dressing}, in the config's section order. */
+function split(p) {
+  const out = { base: [], pieces: [], leaves: [], dressing: [] };
+  for (const sec of opts.cfg.sections) for (const id of p[sec.key] || []) {
+    const d = IT[id] && IT[id].draw;
+    if (d === "rice") out.base.push(id);
+    else if (d === "sauce") out.dressing.push(id);
+    else if (d) { out.pieces.push(id); if (d === "leaves") out.leaves.push(id); }
+  }
+  return out;
+}
 /* How each ingredient falls: n pieces, s size, t thickness, p spread, b bounce, f leaf drift, w scatter wide, fk footprint, c crumb colour, d drawing */
 const LK={
 gchicken:{n:6,s:.19,t:.06,p:.2,b:.1,c:'#d9a866',d:'gchicken'},tikka:{n:7,s:.08,t:.08,p:.2,b:.15,c:'#c85226',d:'tikka'},
@@ -70,23 +84,32 @@ onionsumac:{n:10,s:.1,t:.02,p:.24,b:.1,fk:.5,c:'#e8c8d8',d:'onionsumac'},halloum
 feta:{n:14,s:.045,t:.04,p:.3,b:.12,c:'#f4f1e6',d:'feta'},parmesan:{n:22,s:.08,t:.012,p:.4,b:.04,f:3.6,w:1,fk:.45,c:'#f1e0a0',d:'parmesan'},
 crispyonion:{n:16,s:.06,t:.025,p:.42,b:.15,w:1,c:'#c98428',d:'crispyonion'},sumac:{n:5,s:.14,t:.004,p:.38,b:0,f:2,w:1,c:'#8e2433',d:'sumac'},
 avocado:{n:5,s:.17,t:.05,p:.14,b:.06,c:'#9cc040',d:'avocado'},guac:{n:1,s:.22,t:.12,p:.05,b:.04,c:'#8cb23c',d:'guac'},
-quinoa:{n:5,s:.12,t:.03,p:.2,b:.04,c:'#e3cf95',d:'quinoa'},kale:{n:7,s:.17,t:.03,p:.28,b:0,f:2.4,fk:.8,c:'#3d6e33',d:'kale'}
+quinoa:{n:5,s:.12,t:.03,p:.2,b:.04,c:'#e3cf95',d:'quinoa'},kale:{n:7,s:.17,t:.03,p:.28,b:0,f:2.4,fk:.8,c:'#3d6e33',d:'kale'},
+cucumber:{n:9,s:.1,t:.03,p:.24,b:.15,c:'#a8d277',d:'cucumber'},beet:{n:9,s:.075,t:.07,p:.22,b:.2,c:'#9c1c4a',d:'beet'},
+dates:{n:5,s:.1,t:.06,p:.22,b:.15,c:'#6b3517',d:'dates'},pomegranate:{n:24,s:.035,t:.035,p:.24,b:.3,c:'#c8102e',d:'pomseed'},
+egg:{n:2,s:.16,t:.07,p:.14,b:.08,c:'#f4c43c',d:'egg'},fries:{n:14,s:.15,t:.025,p:.34,b:.2,w:1,fk:.4,c:'#e8b04a',d:'fries'},
+pecan:{n:8,s:.07,t:.03,p:.34,b:.15,w:1,c:'#9a4f1c',d:'pecan'},walnut:{n:8,s:.07,t:.035,p:.34,b:.15,w:1,c:'#b8854a',d:'walnut'},
+seeds:{n:4,s:.14,t:.004,p:.38,b:0,f:2,w:1,c:'#efe0b8',d:'seeds'},zaatar:{n:5,s:.14,t:.004,p:.38,b:0,f:2,w:1,c:'#6b7a3a',d:'zaatar'}
 };
 const RICE={
 cilantro:{bg:'#ddd5bd',gr:['#fbf8ef','#f2ede0','#fffdf8','#e8e1cc'],fl:['#3f8f2f','#2f7a24','#5aa642']},
 zaffron:{bg:'#d99a2a',gr:['#f8cc4e','#f3bc3a','#fbe6a4','#fff4d8','#eba12c','#f6d77a']},
 brown:{bg:'#8e6c48',gr:['#c9a47a','#b8936a','#d8bb92','#a7835c']},
 shareya:{bg:'#ddd5bd',gr:['#fbf8ef','#f2ede0','#fffdf8','#ebe4d0'],ve:['#c7883a','#b0702a','#d99f4e']}};
-const SAUCE={tahini:['#e3cb98','#a9894f','#f6ead0'],spicytahini:['#df9d5c','#a8622a','#f2c896'],dill:['#e4ead0','#98a676','#f8faee'],masala:['#e47c2c','#a8501a','#f5ad6c'],chutney:['#55a338','#346f20','#8ccc6a'],chili:['#c42f1c','#86190d','#e86a52'],cucyog:['#ebf0de','#a7b190','#ffffff'],goddess:['#8cbd58','#587f2c','#b9dc8a'],cilantrodr:['#6aa845','#40742a','#9bcf78'],ranch:['#f1ecdc','#b3a98d','#ffffff']};
+const SAUCE={tahini:['#e3cb98','#a9894f','#f6ead0'],spicytahini:['#df9d5c','#a8622a','#f2c896'],dill:['#e4ead0','#98a676','#f8faee'],masala:['#e47c2c','#a8501a','#f5ad6c'],chutney:['#55a338','#346f20','#8ccc6a'],chili:['#c42f1c','#86190d','#e86a52'],cucyog:['#ebf0de','#a7b190','#ffffff'],goddess:['#8cbd58','#587f2c','#b9dc8a'],cilantrodr:['#6aa845','#40742a','#9bcf78'],ranch:['#f1ecdc','#b3a98d','#ffffff'],lemontahini:['#efe2b4','#b5a26a','#fbf4dc'],peanut:['#c98a4a','#8a5420','#e8b47e']};
 
 
 const LKI = {}, RICEI = {}, SAUCEI = {};
 const LK_DEFAULT = { n: 8, s: .08, t: .05, p: .22, b: .2, c: "#c9a36a", d: "chickpea" };
 for (const id in IT) {
-  const look = IT[id].look;
-  if (IT[id].sec === "base") RICEI[id] = RICE[look] || RICE.cilantro;
-  else if (IT[id].sec === "dressing") SAUCEI[id] = SAUCE[look] || SAUCE.tahini;
-  else LKI[id] = LK[look] || LK_DEFAULT;
+  const look = IT[id].look, d = IT[id].draw;
+  if (d === "rice") RICEI[id] = RICE[look] || RICE.cilantro;
+  else if (d === "sauce") SAUCEI[id] = SAUCE[look] || SAUCE.tahini;
+  else {
+    const lk = LK[look] || LK_DEFAULT;
+    // greens a dish starts with fall as a bed over the whole bowl: more leaves, spread wide
+    LKI[id] = d === "leaves" ? { ...lk, n: Math.round(lk.n * 3.6), p: Math.max(lk.p, .56), w: 1, b: 0 } : lk;
+  }
 }
 /* Scene geometry: bowl radius is 1 unit, camera looks down at 38 degrees */
 const EL=38*Math.PI/180,SN=Math.sin(EL),CS=Math.cos(EL),SQ=.72;
@@ -146,11 +169,21 @@ crispy(g,u,r){flat(g,r,1.3);blob(g,u,u*.62,12,.3,r);g.fillStyle=rad(g,u,'#f6c86e
 kufta(g,u,r){flat(g,r,1.3);rr(g,-u,-u*.36,u*2,u*.72,u*.36);g.fillStyle=lin(g,-u*.36,u*.36,['#a26845','#6e3d24','#4a2616']);g.fill();K(g,'rgba(40,18,8,.5)',u*.05);g.save();g.clip();grill(g,u,3,'rgba(28,12,4,.55)',u*.14,.9);dots(g,u*.9,16,['#5d8c3a','#e6d6b0'],.035,r,1,.35);g.restore();g.beginPath();g.moveTo(-u*.7,-u*.2);g.lineTo(u*.7,-u*.2);g.lineCap='round';K(g,'rgba(255,220,190,.25)',u*.06)},
 steak(g,u,r){flat(g,r,1.25);rr(g,-u,-u*.48,u*2,u*.96,u*.3);C(g,'#3e2217');rr(g,-u*.86,-u*.34,u*1.72,u*.68,u*.22);g.fillStyle=rad(g,u,'#e89385','#c75b4d','#8a3a2e');g.fill();el(g,-u*.3,-u*.12,u*.35,u*.08,-.1);C(g,'rgba(255,230,220,.3)')},
 salmon(g,u,r){flat(g,r,1.2);rr(g,-u,-u*.55,u*2,u*1.1,u*.3);g.fillStyle=rad(g,u,'#ffb78e','#f2895c','#c75832');g.fill();K(g,'rgba(130,50,20,.45)',u*.05);g.save();g.clip();for(let i=-3;i<=3;i++){const x=i*u*.3;g.beginPath();g.moveTo(x-u*.15,-u*.6);g.quadraticCurveTo(x+u*.16,0,x-u*.15,u*.6);K(g,'rgba(255,228,208,.75)',u*.06)}grill(g,u,2,'rgba(120,50,20,.45)',u*.2,.8);g.restore()},
+cucumber(g,u,r){flat(g,r);el(g,0,0,u,u*.95);g.fillStyle=rad(g,u,'#eef6d2','#cfe6a2','#a6cd70');g.fill();K(g,'#2f6b25',u*.16);el(g,0,0,u*.7,u*.66);K(g,'rgba(160,200,110,.6)',u*.05);for(let i=0;i<7;i++){const a=i/7*TAU+r()*.3;el(g,Math.cos(a)*u*.34,Math.sin(a)*u*.32,u*.09,u*.05,a);C(g,'#f6f8e4')}},
+beet(g,u,r){cube(g,u,r,'#b8285e','#7a1238','rgba(60,0,20,.5)');el(g,-u*.3,-u*.3,u*.26,u*.08,-.2);C(g,'rgba(255,190,220,.35)')},
+dates(g,u,r){g.rotate(r()*TAU);el(g,0,0,u,u*.55);g.fillStyle=rad(g,u,'#b0703f','#6b3517','#3a1a08');g.fill();K(g,'rgba(30,10,0,.5)',u*.05);for(let i=0;i<3;i++){g.beginPath();g.moveTo(-u*.6,(i-1)*u*.18);g.quadraticCurveTo(0,(i-1)*u*.18+(r()-.5)*u*.2,u*.6,(i-1)*u*.16);K(g,'rgba(40,15,0,.35)',u*.05)}el(g,-u*.35,-u*.22,u*.28,u*.08,-.15);C(g,'rgba(255,220,180,.35)')},
+pomseed(g,u,r){g.rotate(r()*TAU);blob(g,u,u*.85,6,.2,r);g.fillStyle=rad(g,u,'#ff7a88','#d01c35','#7a0a1a');g.fill();el(g,-u*.3,-u*.3,u*.25,u*.15,-.4);C(g,'rgba(255,255,255,.6)')},
+egg(g,u,r){flat(g,r,1.2);el(g,0,0,u,u*.72);g.fillStyle=rad(g,u,'#ffffff','#f7f2e4','#d9d0b8');g.fill();K(g,'rgba(150,140,110,.4)',u*.05);el(g,u*.04,u*.04,u*.48,u*.42);g.fillStyle=rad(g,u*.5,'#ffe07a','#f6b21f','#cf800a');g.fill()},
+fries(g,u,r){g.rotate(r()*TAU);rr(g,-u,-u*.1,u*2,u*.2,u*.08);g.fillStyle=lin(g,-u*.1,u*.1,['#f8d27a','#e8a83a','#c27f1c']);g.fill();K(g,'rgba(120,70,10,.45)',u*.03)},
+pecan(g,u,r){g.rotate(r()*TAU);el(g,0,0,u,u*.58);g.fillStyle=rad(g,u,'#d2843f','#9a4f1c','#5c2a0a');g.fill();K(g,'rgba(50,20,0,.5)',u*.06);g.beginPath();g.moveTo(-u*.85,0);g.lineTo(u*.85,0);K(g,'rgba(60,25,5,.6)',u*.08);for(const s of[-1,1])for(let i=0;i<3;i++){g.beginPath();g.arc((i-1)*u*.5,s*u*.08,u*.26,s>0?0:Math.PI,s>0?Math.PI:TAU);K(g,'rgba(60,25,5,.45)',u*.06)}el(g,-u*.3,-u*.25,u*.25,u*.08,-.2);C(g,'rgba(255,220,170,.45)')},
+walnut(g,u,r){blob(g,u,u*.85,10,.3,r);g.fillStyle=rad(g,u,'#e6c08e','#b8854a','#7a5226');g.fill();K(g,'rgba(90,55,20,.5)',u*.06);for(let i=0;i<4;i++){g.beginPath();const a=r()*TAU;g.arc(Math.cos(a)*u*.3,Math.sin(a)*u*.3,u*.3,a,a+2);K(g,'rgba(110,70,30,.55)',u*.07)}},
+seeds(g,u,r){g.scale(1,SQ);for(let i=0;i<46;i++){const a=r()*TAU,d=Math.sqrt(r())*u;el(g,Math.cos(a)*d,Math.sin(a)*d,u*.05,u*.028,r()*3);C(g,['#f6ecd0','#e8d6a4','#fff8e4','#d9c48e'][(r()*4)|0])}},
+zaatar(g,u,r){g.scale(1,SQ);for(let i=0;i<70;i++){const a=r()*TAU,d=Math.sqrt(r())*u,s=u*(.025+r()*.03);el(g,Math.cos(a)*d,Math.sin(a)*d,s,s);C(g,['#6b7a3a','#8a9a4a','#4f5a2a','#b8a868'][(r()*4)|0])}},
 shrimp(g,u,r){flat(g,r,1.3);arcS(g,0,0,u*.56,-.3,Math.PI*1.25,['#d45434','#f39673'],[u*.52,u*.4]);for(let i=0;i<5;i++){const a=-.05+i*.62,c=Math.cos(a)*u*.56,s=Math.sin(a)*u*.56;g.beginPath();g.moveTo(c*.62,s*.62);g.lineTo(c*1.38,s*1.38);K(g,'rgba(196,66,38,.55)',u*.05)}g.beginPath();g.arc(0,0,u*.42,.1,Math.PI*1.1);K(g,'rgba(255,222,206,.75)',u*.08);g.save();g.translate(Math.cos(-.3)*u*.56,Math.sin(-.3)*u*.56);g.rotate(-.3-Math.PI/2+.3);g.beginPath();g.moveTo(0,0);g.lineTo(-u*.34,-u*.4);g.lineTo(0,-u*.26);g.lineTo(u*.34,-u*.4);g.closePath();C(g,'#c63f28');g.restore();el(g,-u*.2,u*.42,u*.05,u*.16,.5);C(g,'rgba(70,25,10,.5)')}
 };
 function riceIcon(x,id){const p=RICEI[id],r=rng(hash(id));x.save();x.translate(36,40);x.scale(1,.78);el(x,0,0,29,27);C(x,p.bg);x.clip();for(let i=0;i<170;i++){const a=r()*TAU,d=Math.sqrt(r())*31;el(x,Math.cos(a)*d,Math.sin(a)*d,4.2,1.6,r()*3);C(x,p.gr[(r()*p.gr.length)|0])}if(p.fl)for(let i=0;i<16;i++){el(x,(r()-.5)*46,(r()-.5)*42,1.8,1.3,r()*3);C(x,p.fl[(r()*p.fl.length)|0])}if(p.ve)for(let i=0;i<12;i++){x.beginPath();const a=r()*TAU,d=r()*20;x.arc(Math.cos(a)*d,Math.sin(a)*d,5,r()*6,r()*6+1.4);K(x,p.ve[(r()*3)|0],1.8)}x.restore()}
 function sauceIcon(x,id){const [m,d,l]=SAUCEI[id];x.save();x.translate(36,40);x.scale(1,.74);el(x,0,0,29,29);C(x,'#f7f4ec');K(x,'rgba(0,0,0,.14)',2);el(x,0,2,23,22);C(x,m);K(x,d,2.5);x.beginPath();x.arc(-2,0,12,3.4,5.6);K(x,l,4);x.restore()}
-function icon(id){const c=$('i-'+id);if(!c)return;const x=c.getContext('2d'),it=IT[id];x.clearRect(0,0,72,72);if(it.sec==='base')return riceIcon(x,id);if(it.sec==='dressing')return sauceIcon(x,id);
+function icon(id){const c=$('i-'+id);if(!c)return;const x=c.getContext('2d'),it=IT[id];x.clearRect(0,0,72,72);if(it.draw==='rice')return riceIcon(x,id);if(it.draw==='sauce')return sauceIcon(x,id);
   const lk=LKI[id],n=lk.s>.165?1:lk.s>.075?3:6,u=n===1?25:n===3?15:9,pos=n===1?[[36,38]]:n===3?[[24,44],[48,45],[36,25]]:[[22,30],[39,23],[52,35],[27,48],[46,51],[37,38]];
   pos.forEach(([a,b],i)=>{x.save();x.translate(a,b);SP[lk.d](x,u,rng(hash(id)+i*31),i);x.restore()})}
 
@@ -207,7 +240,7 @@ function syncSauces(delay){const now=performance.now();for(const s of SV)if(!S.d
   S.dressing.forEach((id,i)=>{const s=SV.find(s=>s.id===id&&!s.dead);if(s)s.slot=i})}
 function sync(step){step=step||0;syncBases();
   // one handful per one of an ingredient (p.hand numbers them), so 3 chicken drop 3 handfuls
-  const want=new Map([...S.protein,...S.addon].map(id=>[id,S.qty[id]||1])),have=new Map();
+  const want=new Map(S.pieces.map(id=>[id,S.qty[id]||1])),have=new Map();
   for(const p of PCS)if(p.st!==2&&!p.dead)have.set(p.id,Math.max(have.get(p.id)||0,(p.hand||0)+1));
   for(const [id,n] of have)if(!want.has(id))remIng(id);else if(n>want.get(id))remIng(id,want.get(id));
   let d=step&&S.base.length&&BV.L<LEVEL-.05?650:0;
@@ -338,19 +371,20 @@ function hit(px,py){
   if(S.base.length&&BV.L>-D+.08){const dx=(px-CX)/SC,dy=(py-CY)/(SN*SC);if(dx*dx+dy*dy<.85)return S.base.length>1&&px>CX?S.base[1]:S.base[0]}
   return null}
 let tagT=0;
-function showTag(id,x,y){const t=$('tag'),ts=$('tags'),dr=IT[id].sec==='dressing';t.dataset.id=id;$('tagt').textContent=IT[id].name;ts.hidden=!dr;ts.textContent=S.side?TXT.pour:TXT.side;t.hidden=false;const w=t.offsetWidth;t.style.left=Math.max(w/2+8,Math.min(W-w/2-8,x))+'px';t.style.top=Math.max(t.offsetHeight+22,y)+'px';clearTimeout(tagT);tagT=setTimeout(hideTag,4500)}
+function showTag(id,x,y){const t=$('tag'),ts=$('tags'),dr=IT[id].draw==='sauce';t.dataset.id=id;$('tagt').textContent=IT[id].name;ts.hidden=!dr;ts.textContent=S.side?TXT.pour:TXT.side;t.hidden=false;const w=t.offsetWidth;t.style.left=Math.max(w/2+8,Math.min(W-w/2-8,x))+'px';t.style.top=Math.max(t.offsetHeight+22,y)+'px';clearTimeout(tagT);tagT=setTimeout(hideTag,4500)}
 function hideTag(){$('tag').hidden=true}
 cv.addEventListener('pointerdown',e=>{const r=cv.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top,h=hit(x-SX,y);if(h)showTag(h,x,y);else hideTag()});
 cv.addEventListener('pointermove',e=>{if(e.pointerType!=='mouse')return;const r=cv.getBoundingClientRect();cv.style.cursor=hit(e.clientX-r.left-SX,e.clientY-r.top)?'pointer':''});
 $('tagx').addEventListener('click',()=>{const id=$('tag').dataset.id;hideTag();if(IT[id])opts.onRemove(id)});
 $('tags').addEventListener('click',()=>{hideTag();opts.onSide()});
 
-function thumb(c,s){const x=c.getContext('2d'),n=c.width,r=n/2,rd=rng(7);x.clearRect(0,0,n,n);
+function thumb(c,p){const x=c.getContext('2d'),n=c.width,r=n/2,rd=rng(7),s=split(p);x.clearRect(0,0,n,n);
   el(x,r,r,r-1,r-1);C(x,'#24583b');el(x,r,r,r*.9,r*.9);C(x,'#e6d6b4');el(x,r,r,r*.82,r*.82);C(x,'#1d3d2b');
+  if(s.leaves.length){x.save();el(x,r,r,r*.74,r*.74);x.clip();x.fillStyle=LKI[s.leaves[0]].c;x.fillRect(0,0,n,n);for(let k=0;k<26;k++){el(x,rd()*n,rd()*n,n*.07,n*.04,rd()*3);C(x,LKI[s.leaves[k%s.leaves.length]].c);el(x,rd()*n,rd()*n,n*.05,n*.02,rd()*3);C(x,'rgba(255,255,255,.18)')}x.restore()}
   s.base.forEach((id,i)=>{const p=RICEI[id];x.save();el(x,r,r,r*.74,r*.74);x.clip();if(s.base.length>1){x.beginPath();x.rect(i?r:0,0,r,n);x.clip()}x.fillStyle=p.bg;x.fillRect(0,0,n,n);for(let k=0;k<90;k++){el(x,rd()*n,rd()*n,n*.03,n*.012,rd()*3);C(x,p.gr[(rd()*p.gr.length)|0])}x.restore()});
-  const it=[...s.protein,...s.addon].slice(0,7),sz=n*.4;
+  const it=s.pieces.filter(id=>IT[id].draw!=='leaves').slice(0,7),sz=n*.4;
   it.forEach((id,i)=>{const a=i/it.length*TAU-Math.PI/2,d=it.length>1?r*.36:0,ic=$('i-'+id);if(ic)x.drawImage(ic,r+Math.cos(a)*d-sz/2,r+Math.sin(a)*d-sz/2,sz,sz)});
-  if(s.dressing.length&&!s.side){x.beginPath();x.moveTo(r*.5,r*.75);x.quadraticCurveTo(r,r*1.45,r*1.5,r*.8);x.lineCap='round';K(x,SAUCEI[s.dressing[0]][0],n*.045)}}
+  if(s.dressing.length&&!p.side){x.beginPath();x.moveTo(r*.5,r*.75);x.quadraticCurveTo(r,r*1.45,r*1.5,r*.8);x.lineCap='round';K(x,SAUCEI[s.dressing[0]][0],n*.045)}}
 
 let alive = true;
 function destroy() {
@@ -372,11 +406,11 @@ const warm = () => { const ids = Object.keys(RICEI); const id = ids[k++]; if (id
 setTimeout(warm, 3500);
 return {
   /** Show these picks; `step` (ms) staggers the ingredients that drop in. */
-  set(p, step) { for (const key of ["base", "protein", "addon", "dressing"]) S[key] = [...(p[key] || [])]; S.side = !!p.side; S.qty = { ...(p.qty || {}) }; hideTag(); sync(step || 0); },
+  set(p, step) { const s = split(p); S.base = s.base; S.pieces = s.pieces; S.dressing = s.dressing; S.side = !!p.side; S.qty = { ...(p.qty || {}) }; hideTag(); sync(step || 0); },
   icons() { for (const id in IT) icon(id); },
   thumb, layout, destroy,
 };
 }
 
-window.Bowl = { quote, scene };
+window.Bowl = { quote, scene, freeOf, drawOf };
 })();
