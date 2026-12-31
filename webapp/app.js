@@ -1285,7 +1285,7 @@ async function pageBowl(oid, lid, forUid, bid, tryRid) {
   sc.icons();
   view.querySelectorAll("[data-th]").forEach((c) => sc.thumb(c, past[+c.dataset.th].picks));
 
-  const submitLabel = mode === "edit" ? tr("💾 احفظ التعديل", "💾 Save changes") : mode === "for" ? tr(`➕ أضفه لـ ${firstName(forWho)}`, `➕ Add for ${firstName(forWho)}`)
+  const submitLabel = mode === "edit" ? tr("💾 احفظ التعديل", "💾 Save changes") : mode === "for" ? tr(`➕ ${g("أضفه", "أضفها")} لـ ${firstName(forWho)}`, `➕ Add for ${firstName(forWho)}`)
     : mode === "try" ? tr("👀 معاينة", "👀 Preview") : tr("🛒 أضف للطلب", "🛒 Add to order");
   const options = (p) => ({ ...p, builder: cfg.id });  // what the server gets: the picks and which builder
   const added = () => tr(`✅ أضفنا ${theN} لطلبك`, `✅ Your ${noun} is in the order`);
@@ -1396,10 +1396,10 @@ async function pageBowl(oid, lid, forUid, bid, tryRid) {
   /** The preview's bottom bar: nothing goes into an order from here; the way to an order. */
   function tryInfo() {
     openSheet(`<p class="title">👀 ${tr("هذي معاينة", "This is a preview")}</p>
-      <p class="muted">${tr(`جرّب براحتك: ما ينضاف شي لأي طلب ولا يوصل أحد تنبيه. ${theN} اللي بنيته ${g("محفوظ", "محفوظة")} على جوالك، ولما ينفتح طلب من ${esc(o.name)} ${g("تلقاه جاهز", "تلقاها جاهزة")}.`,
+      <p class="muted">${tr(`جرّب براحتك: ما ينضاف شي لأي طلب ولا يوصل أحد تنبيه. ${theN} اللي ${g("بنيته", "بنيتها")} ${g("محفوظ", "محفوظة")} على جوالك، ولما ينفتح طلب من ${esc(o.name)} ${g("تلقاه جاهز", "تلقاها جاهزة")}.`,
         `Try anything: nothing goes into an order and nobody gets notified. Your ${noun} stays saved on this phone, ready when an order from ${esc(o.name)} opens.`)}</p>
       <div class="price" style="margin:6px 0 2px">${money(B.quote(cfg, s).pay)}</div>
-      <div class="btns">${openNow ? `<button class="btn" id="tadd">🛒 ${tr("أضفه للطلب المفتوح", "Add it to the open order")}</button>`
+      <div class="btns">${openNow ? `<button class="btn" id="tadd">🛒 ${tr(`${g("أضفه", "أضفها")} للطلب المفتوح`, "Add it to the open order")}</button>`
         : `<a class="btn" href="#/new/${o.restaurant_id}" id="tnew">🍽 ${tr("افتح طلب جماعي", "Start a group order")}</a>`}
         <button class="btn ghost" id="no">${tr("كمّل التجربة", "Keep trying")}</button></div>`, (b) => {
       $("#no", b).onclick = closeSheet;
@@ -2273,7 +2273,7 @@ function cartSheet(o) {
       <span class="grow"><b>${esc(itemLabel(l))}</b>${bowlParts(l)}<button class="note-edit" data-note-l="${l.id}">${l.note ? `📝 ${esc(l.note)} ✏️` : tr("📝 أضف ملاحظة", "📝 Add a note")}</button>
         <div class="share-row">${who(l)}<button class="note-edit" data-share="${l.id}">👥 ${l.with?.length ? tr("أضف", "Add") : tr("حد ياكل معك؟", "Sharing with someone?")}</button></div>
         <div class="small price" style="margin-top:2px">${sharers(l).length ? tr(`نصيبك ${money(partOf(l, S.me.id))} <span class="muted">من ${money(l.price * l.qty)}</span>`, `Your share ${money(partOf(l, S.me.id))} <span class="muted">of ${money(l.price * l.qty)}</span>`) : money(l.price * l.qty)}</div></span>
-      ${l.bowl ? `<span class="stepper"><button data-qty="${l.id}:0" aria-label="${tr("شيل", "Remove")}">🗑</button><a class="bowl-edit" href="#/bowl/${o.id}/${l.id}" aria-label="${tr("عدّل البول", "Edit the bowl")}">✏️</a></span>`
+      ${l.bowl ? `<span class="stepper"><button data-qty="${l.id}:0" aria-label="${tr("شيل", "Remove")}">🗑</button><a class="bowl-edit" href="#/bowl/${o.id}/${l.id}" aria-label="${tr("عدّل", "Edit")}">✏️</a></span>`
         : `<span class="stepper"><button data-qty="${l.id}:${l.qty - 1}" aria-label="${tr("أنقص", "Decrease")}">${l.qty > 1 ? "−" : "🗑"}</button><b>${l.qty}</b><button data-qty="${l.id}:${l.qty + 1}" aria-label="${tr("زد", "Increase")}">+</button></span>`}
     </div>`).join("")}</div>
     ${withMe.length ? `<div class="po-h">${tr("🤝 تتقاسمها مع غيرك", "🤝 Shared with others")}</div><div class="list">${withMe.map((l) => `<div class="line list-item">

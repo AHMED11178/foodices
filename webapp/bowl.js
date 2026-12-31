@@ -19,7 +19,7 @@ const drawOf = (sec) => sec.draw || (sec.key === "base" ? "rice" : sec.key === "
 
 /** Price of a dish, the same rules as foodbot/builder.py (the server's price is the one that counts). Each one of
     an item (s.qty) counts as a pick; a section's free ones go to the priciest non-premium ones picked.
-    -> {total, pay, off, costs: {id: what all of it adds}, sec: {key: {free, used, extra}}} */
+    -> {total, pay, off, costs: {id: what all of it adds}, sec: {key: {free, used, extra}}, used, extra (add-ons)} */
 function quote(cfg, s) {
   const items = {};
   cfg.sections.forEach((sec) => sec.items.forEach((it) => (items[it.id] = it)));
@@ -35,7 +35,9 @@ function quote(cfg, s) {
   }
   const total = cfg.price + Object.values(costs).reduce((a, b) => a + b, 0);
   const pay = Math.round((total * (100 - cfg.discount)) / 100);
-  return { total, pay, off: total - pay, costs, sec: secs };
+  // used and extra: the add-on meter of an app.js from before builders, if it loads this file
+  const addon = secs.addon || { used: 0, extra: 0 };
+  return { total, pay, off: total - pay, costs, sec: secs, used: addon.used, extra: addon.extra };
 }
 
 /** The bowl scene on opts.canvas inside opts.stage. opts: {canvas, stage, top, tag: {box, text, side, remove},

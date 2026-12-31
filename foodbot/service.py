@@ -230,10 +230,16 @@ def _bowl_json(l):
         snap, en = json.loads(l["options"]), lang() == "en"
         return {"name": snap["name"][1 if en else 0], "text": builder.describe(snap, en),
                 "kiosk_name": snap["name"][1], "kiosk": builder.describe(snap, True), "picks": snap["picks"], "total": snap["total"],
-                "discount": snap["discount"], "builder": builder.builder_of(snap)}
+                "discount": snap["discount"], "builder": snap.get("builder") or _old_builder(l)}
     except (ValueError, KeyError, IndexError, TypeError, AttributeError):
         log.warning("line %s: unreadable bowl", l["id"])
         return None
+
+
+def _old_builder(l):
+    """The id of the builder a line saved before builders had ids belongs to (see builder.for_snapshot)."""
+    cfg = builder.for_snapshot(db.get_restaurant(db.get_order(l["order_id"])["restaurant_id"]), {})
+    return cfg["id"] if cfg else builder.DEFAULT_ID
 
 
 def lines_json(oid):
@@ -381,10 +387,9 @@ async def update_bowl(uid, lid, options):
     """Change my built dish while the order is open: new picks, new price, with the builder it was made with."""
     l, o = _my_open_line(uid, lid)
     try:
-        bid = builder.builder_of(json.loads(l["options"]))
+        cfg = builder.for_snapshot(db.get_restaurant(o["restaurant_id"]), json.loads(l["options"]))
     except (ValueError, AttributeError):
-        bid = None
-    cfg = builder.of(db.get_restaurant(o["restaurant_id"]), bid) if bid else None
+        cfg = None
     if not cfg:
         raise Error(tr("هذا الصنف لم يعد موجوداً", "This dish is no longer available"))
     snap = builder.snapshot(cfg, _picks(cfg, options))
@@ -404,7 +409,7 @@ def past_bowls(uid, rid, bid=None):
     for row in db.user_bowls(uid, r["id"]):
         try:
             snap = json.loads(row["options"])
-            if builder.builder_of(snap) != cfg["id"]:
+            if builder.for_snapshot(r, snap) is not cfg:
                 continue
             picks = builder.clean(cfg, snap["picks"])
         except (ValueError, KeyError, TypeError, AttributeError, builder.Invalid):

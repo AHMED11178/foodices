@@ -182,8 +182,16 @@ def of(restaurant, bid=None):
 
 
 def builder_of(snap):
-    """The id of the builder a saved dish was made with."""
+    """The id of the builder a saved dish was made with (DEFAULT_ID for one saved before builders had ids)."""
     return snap.get("builder") or DEFAULT_ID
+
+
+def for_snapshot(restaurant, snap):
+    """The restaurant's builder a saved dish was made with, or None if it is gone. A dish saved before builders had
+    ids is a bowl: the builder called DEFAULT_ID, else the first one (the one apps from then show)."""
+    if snap.get("builder"):
+        return of(restaurant, snap["builder"])
+    return of(restaurant, DEFAULT_ID) or of(restaurant)
 
 
 def _section(cfg, key):

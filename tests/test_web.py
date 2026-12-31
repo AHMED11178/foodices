@@ -357,6 +357,22 @@ class WebTest(WebBase):
         line = self.line_of(await self.ok(MEM, f"/orders/{oid}"), MEM)
         self.assertEqual((line["price"], line["bowl"]["builder"], line["bowl"]["text"][0]), (1800, "bowl", "الرز: رز بني"))
 
+    async def test_an_old_bowl_finds_the_bowl_even_under_another_id(self):
+        rid = await self.restaurant()
+        menus = Path(__file__).resolve().parent.parent / "menus"
+        bowl = {**json.loads((menus / "example-bowl.json").read_text(encoding="utf-8")), "id": "house"}
+        db.set_builder(rid, json.dumps([bowl, json.loads((menus / "example-salad.json").read_text(encoding="utf-8"))]))
+        oid = await self.order(rid)
+        cfg = builder.of(db.get_restaurant(rid))
+        old = json.loads(builder.snapshot(cfg, builder.clean(cfg, {"base": ["white"]})))
+        del old["builder"], old["sections"]
+        lid = db.add_line(oid, MEM, "اصنع البول بنفسك", "", old["pay"], 1, "", False, json.dumps(old, ensure_ascii=False))
+        # saved before builders had ids: the builder called "bowl", else the first one (which old apps show)
+        self.assertEqual(self.line_of(await self.ok(MEM, f"/orders/{oid}"), MEM)["bowl"]["builder"], "house")
+        self.assertEqual(len((await self.ok(MEM, f"/restaurants/{rid}/bowls"))["bowls"]), 1)
+        await self.ok(MEM, f"/lines/{lid}/bowl", {"options": {"base": ["brown"]}})
+        self.assertEqual(self.line_of(await self.ok(MEM, f"/orders/{oid}"), MEM)["bowl"]["builder"], "house")
+
     async def test_menu_sections_sizes_and_platforms(self):
         rid = await self.restaurant()
         r = await self.ok(ORG, f"/restaurants/{rid}")
