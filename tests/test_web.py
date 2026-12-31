@@ -18,7 +18,7 @@ os.environ.setdefault("GROUP_ID", "")
 
 from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
 
-from foodbot import config, db, hub, push, service, web  # noqa: E402
+from foodbot import builder, config, db, hub, push, service, web  # noqa: E402
 
 real_send = push.send
 
@@ -199,11 +199,17 @@ class WebTest(WebBase):
 
     # ---------- bowl builder restaurants ----------
 
-    async def bowl_restaurant(self):
-        """A restaurant with menus/example-bowl.json as its builder (bowl 20 SAR, 10% off)."""
+    async def bowl_restaurant(self, salad=False):
+        """A restaurant with menus/example-bowl.json as its builder (bowl 20 SAR, 10% off), and with salad=True
+        menus/example-salad.json as a second one (salad 18 SAR, 10% off)."""
         rid = await self.restaurant()
-        with open(Path(__file__).resolve().parent.parent / "menus" / "example-bowl.json", encoding="utf-8") as f:
-            db.set_builder(rid, f.read())
+        menus = Path(__file__).resolve().parent.parent / "menus"
+        bowl = json.loads((menus / "example-bowl.json").read_text(encoding="utf-8"))
+        if salad:
+            db.set_builder(rid, json.dumps([{**bowl, "id": "bowl"},
+                                            json.loads((menus / "example-salad.json").read_text(encoding="utf-8"))]))
+        else:
+            db.set_builder(rid, json.dumps(bowl))
         return rid
 
     BOWL = {"base": ["white"], "protein": ["chicken"], "addon": ["lettuce", "tomato", "kale", "avocado"],
@@ -255,7 +261,7 @@ class WebTest(WebBase):
         past = (await self.ok(MEM, f"/restaurants/{rid}/bowls"))["bowls"]
         self.assertEqual([(b["n"], b["pay"]) for b in past], [(2, 3060), (1, 2250)])
         self.assertEqual(past[0]["picks"]["addon"], ["lettuce", "tomato", "kale", "avocado"])
-        await self.fails(MEM, f"/lines/{lid}", {"qty": 2}, "بول")  # one bowl per line
+        await self.fails(MEM, f"/lines/{lid}", {"qty": 2}, "طبق")  # one bowl per line
         r = await self.ok(MEM, f"/restaurants/{rid}")
         self.assertEqual(r["builder"]["sample"]["addon"], ["lettuce", "tomato", "avocado"])  # where a first bowl starts
         self.assertEqual((await self.ok(OTHER, f"/restaurants/{rid}/bowls"))["bowls"], [])
@@ -291,6 +297,65 @@ class WebTest(WebBase):
         self.assertEqual((line["price"], line["bowl"]["text"]), (1800, ["الرز: رز أبيض", "الصوص: بدون"]))
         # the bill photo matches dishes by name, which a bowl doesn't have: bowls stay out of it
         self.assertEqual([g for g in service._dish_groups(oid) if "البول" in g["item"]], [])
+
+    SALAD = {"builder": "salad", "base": ["romaine", "kale"], "protein": ["chicken"], "addon": ["cucumber", "tomato", "corn"],
+             "premium": ["feta", "avocado"], "dressing": ["ranch"], "side": True}
+    # 18 + kale 5 + chicken 7 + tomato 2 (corn and cucumber free) + feta 2 (avocado free) = 34, 10% off = 30.60
+
+    async def test_a_restaurant_with_a_bowl_and_a_salad(self):
+        rid = await self.bowl_restaurant(salad=True)
+        r = await self.ok(MEM, f"/restaurants/{rid}")
+        self.assertEqual([(b["id"], b["name"], b["emoji"]) for b in r["builders"]],
+                         [("bowl", "اصنع البول بنفسك", "🍚"), ("salad", "اصنع السلطة بنفسك", "🥗")])
+        self.assertEqual(r["builder"]["id"], "bowl")  # what apps from before several builders read
+        self.assertEqual([s["key"] for s in r["builders"][1]["sections"]],
+                         ["base", "protein", "addon", "premium", "garnish", "dressing"])
+        listed = next(x for x in (await self.ok(MEM, "/restaurants"))["restaurants"] if x["id"] == rid)
+        self.assertEqual((listed["from"], listed["items"], listed["builder"]), (1800, 12 + 15, True))
+        oid = await self.order(rid)
+        self.assertEqual([b["id"] for b in (await self.ok(MEM, f"/orders/{oid}"))["builders"]], ["bowl", "salad"])
+        await self.ok(MEM, f"/orders/{oid}/lines", {"options": self.SALAD})
+        await self.ok(MEM, f"/orders/{oid}/lines", {"options": self.BOWL})  # no builder named: the first one
+        salad, bowl = [l for l in (await self.ok(MEM, f"/orders/{oid}"))["lines"] if l["user"]["id"] == MEM]
+        self.assertEqual((salad["item"], salad["price"], salad["bowl"]["builder"]), ("اصنع السلطة بنفسك", 3060, "salad"))
+        self.assertEqual(salad["bowl"]["text"], ["الأساس: خس روماني، كيل", "البروتين: دجاج مشوي", "الإضافات: خيار، طماطم، ذرة",
+                                                 "إضافات فاخرة: جبنة فيتا، أفوكادو", "الصلصات: رانش (على جنب)"])
+        self.assertEqual(salad["bowl"]["kiosk"][0], "Base: Romaine, Kale")
+        self.assertEqual((bowl["item"], bowl["price"], bowl["bowl"]["builder"]), ("اصنع البول بنفسك", 3060, "bowl"))
+        # editing keeps a dish's own builder: the salad's rules, never the bowl's
+        await self.ok(MEM, f"/lines/{salad['id']}/bowl", {"options": {"base": ["rocca"], "garnish": ["walnut", "sumac"]}})
+        salad = next(l for l in (await self.ok(MEM, f"/orders/{oid}"))["lines"] if l["id"] == salad["id"])
+        self.assertEqual((salad["price"], salad["bowl"]["builder"]), (round((1800 + 100) * 0.9), "salad"))
+        await self.fails(MEM, f"/lines/{salad['id']}/bowl", {"options": self.BOWL}, "الأساس")
+        # past dishes, each builder its own
+        bowls = (await self.ok(MEM, f"/restaurants/{rid}/bowls"))["bowls"]
+        salads = (await self.ok(MEM, f"/restaurants/{rid}/bowls?builder=salad"))["bowls"]
+        self.assertEqual(([b["pay"] for b in bowls], [s["picks"]["garnish"] for s in salads]), ([3060], [["walnut", "sumac"]]))
+        self.assertEqual((await self.ok(MEM, f"/restaurants/{rid}/bowls?builder=pizza"))["bowls"], [])
+        # a builder that isn't there, and nothing but built dishes
+        await self.fails(MEM, f"/orders/{oid}/lines", {"options": {**self.SALAD, "builder": "pizza"}}, "لم يعد")
+        await self.fails(MEM, f"/orders/{oid}/lines", {"custom_name": "شي", "custom_price": "5"}, "السلطة")
+        # the organizer builds a salad for someone who ate with us
+        await self.ok(ORG, f"/orders/{oid}/close", {})
+        await self.ok(ORG, f"/orders/{oid}/eaters", {"user_id": OTHER, "options": {"builder": "salad", "base": ["kale"]}})
+        line = self.line_of(await self.ok(ORG, f"/orders/{oid}"), OTHER)
+        self.assertEqual((line["price"], line["bowl"]["text"]), (round(2300 * 0.9), ["الأساس: كيل", "الصلصات: بدون"]))
+
+    async def test_a_bowl_saved_before_builders_had_ids_edits_as_a_bowl(self):
+        rid = await self.bowl_restaurant(salad=True)
+        oid = await self.order(rid)
+        cfg = builder.of(db.get_restaurant(rid))
+        old = json.loads(builder.snapshot(cfg, builder.clean(cfg, {"base": ["white"]})))
+        del old["builder"], old["sections"]
+        old["v"] = 1
+        lid = db.add_line(oid, MEM, "اصنع البول بنفسك", "", old["pay"], 1, "", False, json.dumps(old, ensure_ascii=False))
+        line = self.line_of(await self.ok(MEM, f"/orders/{oid}"), MEM)
+        self.assertEqual((line["bowl"]["builder"], line["bowl"]["text"]), ("bowl", ["الرز: رز أبيض", "الصوص: بدون"]))
+        self.assertEqual(len((await self.ok(MEM, f"/restaurants/{rid}/bowls"))["bowls"]), 1)
+        self.assertEqual((await self.ok(MEM, f"/restaurants/{rid}/bowls?builder=salad"))["bowls"], [])
+        await self.ok(MEM, f"/lines/{lid}/bowl", {"options": {"base": ["brown"], "addon": ["corn"]}})
+        line = self.line_of(await self.ok(MEM, f"/orders/{oid}"), MEM)
+        self.assertEqual((line["price"], line["bowl"]["builder"], line["bowl"]["text"][0]), (1800, "bowl", "الرز: رز بني"))
 
     async def test_menu_sections_sizes_and_platforms(self):
         rid = await self.restaurant()

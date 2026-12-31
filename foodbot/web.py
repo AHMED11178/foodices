@@ -590,7 +590,7 @@ async def import_add(request):
 
 @routes.get("/api/restaurants/{rid}/bowls")
 async def past_bowls(request):
-    return ok({"bowls": service.past_bowls(uid_of(request), int(request.match_info["rid"]))})
+    return ok({"bowls": service.past_bowls(uid_of(request), int(request.match_info["rid"]), request.query.get("builder") or None)})
 
 
 @routes.get("/api/restaurants/{rid}")

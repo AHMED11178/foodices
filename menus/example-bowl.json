@@ -1,6 +1,7 @@
 {
  "//": "A made-up bowl builder config for scripts/set_builder.py (and the tests). Prices are in SAR; names are [Arabic, English]. 'look' picks the drawing in webapp/bowl.js (it defaults to the id).",
  "kind": "bowl",
+ "id": "bowl",
  "name": ["اصنع البول بنفسك", "Build Your Own Bowl"],
  "emoji": "🍚",
  "includes": ["رز وصوص وإضافتين", "a base, a sauce and 2 add-ons"],

@@ -1,11 +1,14 @@
 """Make a restaurant build-your-own (see foodbot/builder.py), or a normal restaurant again.
 
-    .venv/bin/python scripts/set_builder.py <restaurant id> <config.json> [--hide-dishes] [--dry-run]
+    .venv/bin/python scripts/set_builder.py <restaurant id> <config.json> [<config.json> ...] [--hide-dishes] [--dry-run]
     .venv/bin/python scripts/set_builder.py <restaurant id> --clear
 
-The config is checked first (menus/example-bowl.json shows the format). --hide-dishes also hides the restaurant's
-menu dishes (they stay in the database; nothing is deleted). Back up the database before running it for real.
+Several config files give the restaurant several builders, in that order (each needs its own "id"; the first one is
+where the app starts). The config is checked first (menus/example-bowl.json and example-salad.json show the format).
+--hide-dishes also hides the restaurant's menu dishes (they stay in the database; nothing is deleted). Back up the
+database before running it for real.
 """
+import json
 import os
 import sys
 
@@ -26,13 +29,16 @@ def main(args):
         if not dry:
             db.set_builder(rid, "")
         return
-    text = open(args[1], encoding="utf-8").read()
+    files = [a for a in args[1:] if not a.startswith("--")]
+    texts = [open(f, encoding="utf-8").read() for f in files]
     try:
-        cfg = builder.parse(text)
-    except builder.Invalid as e:
-        sys.exit(f"✗ {args[1]}: {e}")
-    sections = ", ".join(f"{s['key']} {len(s['items'])}" for s in cfg["sections"])
-    print(f"✓ {cfg['name'][1]}: {cfg['price'] / 100:g} SAR, {cfg['discount']}% off, {sections}")
+        text = texts[0] if len(texts) == 1 else json.dumps([json.loads(t) for t in texts], ensure_ascii=False, indent=1)
+        cfgs = builder.parse(text)
+    except (ValueError, builder.Invalid) as e:
+        sys.exit(f"✗ {', '.join(files)}: {e}")
+    for cfg in cfgs:
+        sections = ", ".join(f"{s['key']} {len(s['items'])}" for s in cfg["sections"])
+        print(f"✓ {cfg['id']}: {cfg['name'][1]}, {cfg['price'] / 100:g} SAR, {cfg['discount']}% off, {sections}")
     dishes = [it for it, _ in db.list_items(rid)]
     print(f"{r['name']}: {len(dishes)} menu dishes" + (", hiding them" if "--hide-dishes" in args else ""))
     if dry:

@@ -230,8 +230,8 @@ def _bowl_json(l):
         snap, en = json.loads(l["options"]), lang() == "en"
         return {"name": snap["name"][1 if en else 0], "text": builder.describe(snap, en),
                 "kiosk_name": snap["name"][1], "kiosk": builder.describe(snap, True), "picks": snap["picks"], "total": snap["total"],
-                "discount": snap["discount"]}
-    except (ValueError, KeyError, IndexError, TypeError):
+                "discount": snap["discount"], "builder": builder.builder_of(snap)}
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
         log.warning("line %s: unreadable bowl", l["id"])
         return None
 
@@ -276,11 +276,11 @@ def order_detail(oid, uid):
              lines=lines_json(oid))
     if o["status"] in ("open", "locked"):
         d["offer"] = offers.best_by_restaurant().get(r["id"])
-    cfg = builder.of(r)
-    if cfg:
-        d["builder"] = builder.app_config(cfg)
+    cfgs = builder.builders(r)
+    if cfgs:
+        d.update(_builders_json(cfgs))
     if o["status"] == "open" or (o["status"] in ("locked", "closed") and o["creator_id"] == uid):
-        d["menu"] = [] if cfg else menu_json(r["id"])  # at the bill: for adding someone who ate with us
+        d["menu"] = [] if cfgs else menu_json(r["id"])  # at the bill: for adding someone who ate with us
     if o["status"] == "finalized":
         left = order_unpaid(oid)
         d["shares"] = [{"user": user_json(s["user_id"]), "total": s["total"], "items": s["items"],
@@ -339,12 +339,18 @@ def _put_line(o, uid, variant_id=None, qty=1, note="", custom_name=None, custom_
     if not 1 <= qty <= 50:
         raise Error(tr("❗ الكمية غير صحيحة", "❗ Invalid quantity"))
     note = (note or "").strip()[:200]
-    cfg = builder.of(db.get_restaurant(o["restaurant_id"]))
-    if cfg or options is not None:
-        if not cfg:
+    r = db.get_restaurant(o["restaurant_id"])
+    cfgs = builder.builders(r)
+    if cfgs or options is not None:
+        if not cfgs:
             raise Error(tr("هذا الصنف لم يعد موجوداً", "This dish is no longer available"))
         if options is None:
-            raise Error(tr(f"❗ هذا المطعم طلبه «{cfg['name'][0]}» بس", f"❗ This restaurant only takes «{cfg['name'][1]}»"))
+            ar, en = ("» أو «".join(c["name"][0] for c in cfgs), "» or «".join(c["name"][1] for c in cfgs))
+            raise Error(tr(f"❗ هذا المطعم طلبه «{ar}» بس", f"❗ This restaurant only takes «{en}»"))
+        bid = options.get("builder") if isinstance(options, dict) else None
+        cfg = builder.of(r, str(bid)) if bid is not None else cfgs[0]  # the first builder when the app names none
+        if not cfg:
+            raise Error(tr("هذا الصنف لم يعد موجوداً", "This dish is no longer available"))
         snap = builder.snapshot(cfg, _picks(cfg, options))
         return db.add_line(o["id"], uid, cfg["name"][0], "", json.loads(snap)["pay"], 1, note, False, snap)
     if custom_name is not None:
@@ -372,10 +378,14 @@ def _picks(cfg, options):
 
 
 async def update_bowl(uid, lid, options):
-    """Change my built dish while the order is open: new picks, new price."""
+    """Change my built dish while the order is open: new picks, new price, with the builder it was made with."""
     l, o = _my_open_line(uid, lid)
-    cfg = builder.of(db.get_restaurant(o["restaurant_id"]))
-    if not cfg or not l["options"]:
+    try:
+        bid = builder.builder_of(json.loads(l["options"]))
+    except (ValueError, AttributeError):
+        bid = None
+    cfg = builder.of(db.get_restaurant(o["restaurant_id"]), bid) if bid else None
+    if not cfg:
         raise Error(tr("هذا الصنف لم يعد موجوداً", "This dish is no longer available"))
     snap = builder.snapshot(cfg, _picks(cfg, options))
     db.set_line_bowl(l["id"], json.loads(snap)["pay"], snap)
@@ -383,18 +393,22 @@ async def update_bowl(uid, lid, options):
     await hub.order_changed(o["id"])
 
 
-def past_bowls(uid, rid):
-    """uid's past built dishes at a restaurant, each once (newest first, up to 20), priced as the menu is now."""
+def past_bowls(uid, rid, bid=None):
+    """uid's past built dishes from one of a restaurant's builders (the first when bid is None), each once (newest
+    first, up to 20), priced as the menu is now."""
     r = _restaurant(rid)
-    cfg = builder.of(r)
+    cfg = builder.of(r, bid)
     if not cfg:
         return []
     seen = {}
     for row in db.user_bowls(uid, r["id"]):
         try:
-            picks = builder.clean(cfg, json.loads(row["options"])["picks"])
-        except (ValueError, KeyError, TypeError, builder.Invalid):
-            continue  # a bowl the menu can't make any more
+            snap = json.loads(row["options"])
+            if builder.builder_of(snap) != cfg["id"]:
+                continue
+            picks = builder.clean(cfg, snap["picks"])
+        except (ValueError, KeyError, TypeError, AttributeError, builder.Invalid):
+            continue  # a dish the menu can't make any more
         k = builder.key_of(picks)
         if k in seen:
             seen[k]["n"] += 1
@@ -525,7 +539,7 @@ async def change_line(uid, lid, qty=None, note=None):
     if qty <= 0:
         db.delete_line(lid)
     elif l["options"] and qty > 1:
-        raise Error(tr("❗ كل بول لحاله: أضف بول ثاني", "❗ One bowl per line: add another bowl"))
+        raise Error(tr("❗ كل طبق لحاله: أضف واحد ثاني", "❗ One dish per line: add another one"))
     else:
         db.set_line_qty(lid, min(qty, 50))
     await hub.order_changed(l["order_id"])
@@ -1568,11 +1582,11 @@ def restaurants():
     deals = offers.best_by_restaurant()
     types = type_names() if lang() == "en" else None
     for r in db.list_restaurants():
-        cfg = builder.of(r)
-        items = [] if cfg else db.list_items(r["id"])
-        prices = [cfg["price"]] if cfg else [v["price"] for _, vs in items for v in vs if v["price"]]
-        out.append({"id": r["id"], "name": rest_name(r), "shared": bool(r["shared"]),
-                    "types": types_of(r, types), "items": len(cfg["items"]) if cfg else len(items), "builder": bool(cfg),
+        cfgs = builder.builders(r)
+        items = [] if cfgs else db.list_items(r["id"])
+        prices = [c["price"] for c in cfgs] if cfgs else [v["price"] for _, vs in items for v in vs if v["price"]]
+        out.append({"id": r["id"], "name": rest_name(r), "shared": bool(r["shared"]), "types": types_of(r, types),
+                    "items": sum(len(c["items"]) for c in cfgs) if cfgs else len(items), "builder": bool(cfgs),
                     "from": min(prices) if prices else None, "platform": r["platform"], "platform_name": platform_name(r),
                     "apps": apps(r), "link": r["link"], "offer": deals.get(r["id"])})
     return out
@@ -1601,11 +1615,18 @@ def _restaurant(rid):
 
 def restaurant(rid):
     r = _restaurant(rid)
-    cfg = builder.of(r)
+    cfgs = builder.builders(r)
     return {"id": r["id"], "name": rest_name(r), "shared": bool(r["shared"]), "platform": r["platform"],
             "platform_name": platform_name(r), "platform_label": loc(r, "platform_label"), "apps": apps(r), "link": r["link"], "types": types_of(r),
-            "menu": [] if cfg else menu_json(r["id"]), "builder": builder.app_config(cfg) if cfg else None,
+            "menu": [] if cfgs else menu_json(r["id"]), **(_builders_json(cfgs) if cfgs else {"builder": None, "builders": []}),
             "offer": offers.best_by_restaurant().get(r["id"])}
+
+
+def _builders_json(cfgs):
+    """A build-your-own restaurant's builders for the app. `builder` (the first one) is for apps from before a
+    restaurant could have several."""
+    out = [builder.app_config(c) for c in cfgs]
+    return {"builder": out[0], "builders": out}
 
 
 def add_restaurant(uid, rest_name):
